@@ -1,0 +1,96 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "backup-data-to-nas"
+version = "3.1.0"
+description = "DATA PROTECT v3.1 — Multi-Folder Encrypted Vault, Selective Synology NAS Sync, 1-Click Fast Pairing & Dynamic Cloud Relay"
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [
+    { name = "DevOps & Engineering Team" }
+]
+keywords = ["backup", "nas", "synology", "windows", "desktop", "encryption", "sftp", "smb", "ftp"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: End Users/Desktop",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Archiving :: Backup",
+]
+dependencies = [
+    "paramiko>=3.4.0",
+    "cryptography>=42.0.0",
+    "pystray>=0.19.5",
+    "pillow>=10.0.0",
+    "send2trash>=1.8.2",
+    "customtkinter>=5.2.0",
+    "requests>=2.31.0",
+    "keyring>=24.3.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-cov>=4.1.0",
+    "ruff>=0.4.0",
+    "mypy>=1.10.0",
+    "pyinstaller>=6.5.0",
+    "types-requests>=2.31.0",
+    "types-paramiko>=3.4.0",
+]
+
+[project.scripts]
+backup-nas = "src.ui.views.main_window:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra --strict-markers -v --capture=sys"
+markers = [
+    "unit: Quick unit tests for isolated domain/adapter/service logic",
+    "integration: Integration tests for storage protocols, persistence, and external mocks",
+    "chaos: Resilience, network disruption, retry backoff, and integrity tests",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "B",   # flake8-bugbear
+    "C4",  # flake8-comprehensions
+    "UP",  # pyupgrade
+    "SIM", # flake8-simplify
+]
+ignore = [
+    "E501", # Line too long (handled by formatter)
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["src"]
+
+[tool.mypy]
+python_version = "3.11"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = false
+check_untyped_defs = true
+ignore_missing_imports = true
+warn_redundant_casts = true
+warn_unused_ignores = true

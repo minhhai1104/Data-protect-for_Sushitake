@@ -1,0 +1,10 @@
+# Development, Testing, and Packaging Dependencies for Backup-data-to-NAS
+-r requirements.txt
+
+pytest>=8.0.0
+pytest-cov>=4.1.0
+ruff>=0.4.0
+mypy>=1.10.0
+pyinstaller>=6.5.0
+types-requests>=2.31.0
+types-paramiko>=3.4.0

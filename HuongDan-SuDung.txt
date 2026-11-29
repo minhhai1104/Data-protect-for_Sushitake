@@ -1,0 +1,29 @@
+================================================================================
+          HƯỚNG DẪN SỬ DỤNG NHANH — DATA PROTECT v3.0.4
+================================================================================
+
+1. CÀI ĐẶT NHANH (MÁY MỚI / MÁY PHỤ):
+   - Click đúp vào file "CaiDat.bat".
+   - Ứng dụng sẽ tự động sao chép vào C:\DataProtect, tạo biểu tượng ra Desktop,
+     đăng ký khởi chạy ngầm cùng Windows ở khay Taskbar và tự động mở app.
+
+2. MẬT KHẨU MỞ ỨNG DỤNG (BẢO VỆ KÉP):
+   - MẬT KHẨU THẬT: Tự động tính theo ngày giờ hệ thống thời gian thực:
+     Công thức: DDMMHHmm (Ngày + Tháng + Giờ + Phút)
+     Ví dụ: Ngày 21 tháng 11 lúc 08:35 -> Mật khẩu là: 21110835
+     (Có dung sai ±1 phút).
+   - MẬT KHẨU ẢO (DECOY): Đặt trong Cài Đặt. Khi nhập pass ảo, app mở ra ở
+     giao diện Ngụy Trang Trình Diệt Virus (Decoy Antivirus Shield) để qua mắt
+     người kiểm tra.
+
+3. KHÓA KHẨN CẤP NHANH (1-CLICK KHÔNG CẦN NHẬP PASS):
+   - Khi app đang chạy ngầm ở Taskbar, chuột phải vào icon khay Taskbar:
+     Menu ngụy trang Antivirus hiện ra với nút "Chạy Protect" màu đỏ.
+   - Bấm 1 chạm -> Tự động đóng Zalo, mã hóa két an toàn, làm trắng dữ liệu PC
+     và tự đóng app sạch sẽ trong 1.5 giây.
+
+4. GỠ CÀI ĐẶT AN TOÀN (BƯỚC 0 ĐẾN 7):
+   - Click đúp vào file "uninstall.bat".
+   - Ứng dụng TỰ ĐỘNG GIẢI MÃ VÀ KHÔI PHỤC TOÀN BỘ DỮ LIỆU về PC trước khi gỡ.
+   - Dọn sạch 100% Registry, AppData và thư mục C:\DataProtect.
+================================================================================

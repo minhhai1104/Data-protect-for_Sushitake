@@ -1,0 +1,9 @@
+# Core Runtime Dependencies for DATA PROTECT v3.0.0 (Backup-data-to-NAS)
+paramiko>=3.4.0
+cryptography>=42.0.0
+pystray>=0.19.5
+pillow>=10.0.0
+send2trash>=1.8.2
+customtkinter>=5.2.0
+requests>=2.31.0
+keyring>=24.3.0

@@ -1,0 +1,108 @@
+# ==============================================================================
+# .gitignore - Backup-data-to-NAS
+# Standard Python + Windows Desktop + Security + Build Artifacts
+# ==============================================================================
+
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# C extensions
+*.obj
+*.exp
+*.lib
+
+# Distribution / packaging / PyInstaller build artifacts
+dist/
+build/
+*.egg-info/
+.installed.cfg
+*.egg
+*.manifest
+*.spec
+!DataProtect.spec
+!DataProtect_onefile.spec
+!installer/*.iss
+*.exe
+
+# Testing & Coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+*.cover
+.hypothesis/
+
+# Linting & Type Checking
+.ruff_cache/
+.mypy_cache/
+.dmypy.json
+dmypy.json
+
+# Environments & Virtual Environments
+.env
+.env.*
+!.env.example
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# Local configuration & credentials / secrets
+*.local.json
+*.pem
+*.key
+*.pfx
+*.cert
+
+# Database & runtime catalogs
+*.db
+*.dat
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Partial transfer & temporary files
+*.part
+*.part.*
+*.tmp
+*.temp
+
+# Application runtime data & logs
+data/
+*.log
+logs/
+
+# Windows system & desktop artifacts
+desktop.ini
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+*.stackdump
+$RECYCLE.BIN/
+*.lnk
+
+# IDE & Editor folders
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.swp
+*~
+
+# Internal Agent Swarm Memory & Local Graphify Artifacts (DO NOT PUSH PUBLIC)
+.agents/
+graphify-out/
+.github/
