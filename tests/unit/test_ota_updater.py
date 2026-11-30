@@ -13,12 +13,13 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import sys
+import os
 import threading
 import urllib.error
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import src
 from src.adapters.system.ota_updater import (
     ReleaseInfo,
     check_for_updates,
@@ -366,17 +367,70 @@ def test_download_and_verify_update_cancelled(tmp_path: Path) -> None:
 # ============================================================================
 
 
-def test_launch_silent_upgrade_generates_valid_script(tmp_path: Path) -> None:
-    """Verify launch_silent_upgrade creates CRLF batch script with chcp 65001."""
-    installer_file = tmp_path / "DataProtect_Setup_v3.2.0.exe"
-    installer_file.write_bytes(b"MZ_DUMMY_EXE")
+def test_launch_silent_upgrade_direct_exe_invocation_and_flags(tmp_path: Path) -> None:
+    """Verify launch_silent_upgrade invokes installer .exe directly without intermediate .bat."""
+    assert src.__version__ == "3.1.2"
 
+    installer_file = tmp_path / "DataProtect_Setup_v3.1.2.exe"
+    installer_file.write_bytes(b"MZ_DUMMY_EXE")
+    target_dir = tmp_path / "custom_install_dir"
+
+    # 1. Interactive UI upgrade (minimized=False -> /OPENUI=1)
     with patch("subprocess.Popen") as mock_popen:
-        ok, msg = launch_silent_upgrade(
+        ok, _msg = launch_silent_upgrade(
             installer_path=installer_file,
             restart_after=True,
-            minimized=True,
+            minimized=False,
+            wait_pid=4242,
         )
         assert ok is True
-        if sys.platform == "win32":
-            mock_popen.assert_called_once()
+        mock_popen.assert_called_once()
+        cmd = mock_popen.call_args[0][0]
+        assert cmd[0] == str(installer_file.resolve())
+        assert "/VERYSILENT" in cmd
+        assert "/SUPPRESSMSGBOXES" in cmd
+        assert "/NORESTART" in cmd
+        assert "/WAITPID=4242" in cmd
+        assert "/OPENUI=1" in cmd
+        assert "/NOAUTORESTART=1" not in cmd
+
+    # 2. Portable E2E test mode (restart_after=False, target_install_dir, portable_test=True)
+    with patch("subprocess.Popen") as mock_popen:
+        ok2, _msg2 = launch_silent_upgrade(
+            installer_path=installer_file,
+            restart_after=False,
+            minimized=True,
+            target_install_dir=target_dir,
+            portable_test=True,
+        )
+        assert ok2 is True
+        mock_popen.assert_called_once()
+        cmd2 = mock_popen.call_args[0][0]
+        assert f"/WAITPID={os.getpid()}" in cmd2
+        assert f"/DIR={target_dir.resolve()}" in cmd2
+        assert "/PORTABLETEST=1" in cmd2
+        assert "/NOAUTORESTART=1" in cmd2
+        assert "/OPENUI=1" not in cmd2
+
+    # 3. Missing installer file returns False cleanly
+    ok_missing, msg_missing = launch_silent_upgrade(tmp_path / "nonexistent_setup.exe")
+    assert ok_missing is False
+    assert "không tồn tại" in msg_missing
+
+    # 4. Default check_for_updates uses dynamic src.__version__ ("3.1.2")
+    fake_payload = {
+        "tag_name": f"v{src.__version__}",
+        "name": f"DATA PROTECT v{src.__version__}",
+        "assets": [
+            {
+                "name": f"DataProtect_Setup_v{src.__version__}.exe",
+                "browser_download_url": "https://github.com/test/setup.exe",
+                "size": 15000000,
+            }
+        ],
+    }
+    mock_resp = io.BytesIO(json.dumps(fake_payload).encode("utf-8"))
+    with patch("urllib.request.urlopen", return_value=mock_resp):
+        res_default = check_for_updates()
+        assert res_default.current_version == "3.1.2"
+        assert res_default.update_available is False

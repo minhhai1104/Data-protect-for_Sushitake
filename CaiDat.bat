@@ -1,15 +1,15 @@
 @echo off
 rem ============================================================================
-rem DATA PROTECT v3.1.1 - BO CAI DAT 1-CLICK TU DONG
+rem DATA PROTECT v3.1.2 - BO CAI DAT 1-CLICK TU DONG
 rem Tu dong cai dat vao C:\DataProtect, tao Shortcut Desktop va Khoi chay cung Windows
 rem ============================================================================
 setlocal EnableExtensions
-title DATA PROTECT v3.1.1 - Cai Dat Tu Dong 1-Click
+title DATA PROTECT v3.1.2 - Cai Dat Tu Dong 1-Click
 color 0A
 
 cls
 echo ============================================================================
-echo        BO CAI DAT TU DONG - DATA PROTECT v3.1.1
+echo        BO CAI DAT TU DONG - DATA PROTECT v3.1.2
 echo ============================================================================
 echo.
 echo   Quy trinh cai dat tu dong:
@@ -56,7 +56,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "$s.TargetPath = '%TARGET_DIR%\DataProtect.exe'; " ^
     "$s.WorkingDirectory = '%TARGET_DIR%'; " ^
     "$s.IconLocation = '%TARGET_DIR%\DataProtect.exe,0'; " ^
-    "$s.Description = 'DATA PROTECT v3.1.1 - Bao Ve Du Lieu va Zalo'; " ^
+    "$s.Description = 'DATA PROTECT v3.1.2 - Bao Ve Du Lieu va Zalo'; " ^
     "$s.Save()" >nul 2>&1
 
 echo [5/5] Cai dat hoan tat! Dang khoi chay DATA PROTECT...
@@ -64,7 +64,7 @@ start "" "%TARGET_DIR%\DataProtect.exe"
 
 echo.
 echo ============================================================================
-echo   CHUC MUNG: BAN DA CAI DAT THANH CONG DATA PROTECT v3.1.1!
+echo   CHUC MUNG: BAN DA CAI DAT THANH CONG DATA PROTECT v3.1.2!
 echo   - Thu muc cai dat   : %TARGET_DIR%
 echo   - Bieu tuong Desktop: DATA PROTECT
 echo   - Tu khoi dong      : Da bat ngam o khay Taskbar

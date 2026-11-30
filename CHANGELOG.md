@@ -4,6 +4,24 @@ Toàn bộ các thay đổi quan trọng của dự án **`Backup-data-to-NAS`**
 
 ---
 
+## [3.1.2] - 2026-11-30
+
+### 🔧 Khắc Phục Triệt Để Nâng Cấp Tự Động OTA 1-Click & Đồng Bộ Hiển Thị Phiên Bản Động (`Single Source of Truth`)
+
+#### Fixed & Changed
+- **Sửa Dứt Điểm Lỗi Không Kích Hoạt Được Bộ Cài OTA Sau Khi Tải Xong (`src/ui/views/main_window.py`)**:
+  - Khắc phục lỗi `AttributeError` trong `MainWindow._prepare_and_launch_upgrade` (tham chiếu nhầm `self.tray_manager` và `self._single_instance_guard` thay vì `self.system_tray` và `self.single_instance_guard`) khiến luồng bị ngắt ngay sau khi xác thực SHA-256 trước khi gọi `launch_silent_upgrade()`.
+  - Đảm bảo đóng sạch `CloudRelayListener` / `TelegramBotListener`, dừng `system_tray`, nhả cổng khóa đơn phiên bản (`single_instance_guard.release()`), đóng file log (`logging.shutdown()`) và thoát dứt khoát tiến trình cũ bằng `os._exit(0)` để giải phóng 100% khóa tệp `DataProtect.exe` và `_internal\python313.dll`.
+- **Nâng Cấp Trực Tiếp Qua Nhị Phân Inno Setup Không Qua `.bat` (`src/adapters/system/ota_updater.py`, `installer/DataProtect_Setup.iss`)**:
+  - Loại bỏ hoàn toàn việc sinh tệp `.bat` trung gian trong `%TEMP%` (tránh bị phần mềm diệt virus chặn và tránh trễ `ping`); `launch_silent_upgrade()` gọi trực tiếp trình cài đặt `DataProtect_Setup_v*.exe` với các tham số `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /WAITPID=<pid>` (hỗ trợ `/DIR=...`, `/OPENUI=1`, `/NOAUTORESTART=1`, `/PORTABLETEST=1`).
+  - Trong `installer/DataProtect_Setup.iss` (`PrepareToInstall`): Sử dụng trực tiếp Win32 API `OpenProcess` + `WaitForSingleObject` theo `WAITPID` để đợi tiến trình cũ thoát hoàn toàn (hoặc `TerminateProcess` / `taskkill /F /PID` nếu quá hạn) và `Sleep(500)` trước khi giải nén ghi đè tệp mới; tự động mở lại ứng dụng ở chế độ giao diện (`/OPENUI=1`) hoặc chạy ngầm (`--minimized`) ngay sau khi nâng cấp xong.
+- **Tự Động Kiểm Tra OTA Ngầm Khi Mở Khóa & Đồng Bộ Phiên Bản Động 100% (`src/__init__.py`, `main_window.py`, `ota_updater.py`, `cloud_relay_listener.py`, `DataProtect.spec`)**:
+  - Tự động kiểm tra bản cập nhật OTA ngầm (`_auto_check_ota_on_unlock`) sau khi người dùng mở khóa PIN thật vào giao diện chính và hiển thị thông báo khi có bản mới.
+  - Xóa bỏ toàn bộ chuỗi phiên bản `"v3.0"` gắn cứng trên thanh Sidebar trái (`self.sidebar_version_lbl`), tiêu đề cửa sổ chính (`DATA PROTECT v3.1.2`), thông điệp Telegram và `User-Agent` của OTA Updater; hợp nhất 100% theo `from src import __version__`.
+  - Nhúng trực tiếp tài nguyên phiên bản Windows PE (`VSVersionInfo` `3.1.2.0`) vào `DataProtect.exe` qua `DataProtect.spec` và `DataProtect_onefile.spec`.
+
+---
+
 ## [3.1.1] - 2026-11-30
 
 ### 🛡️ Chặn Mạng Zalo Cấp Nhân Khi Đang Khóa (`ZaloNetworkGuard`) & Chống Rò Rỉ `My Documents` Khi Quét QR

@@ -249,5 +249,42 @@ def test_main_window_v3_four_workspaces_and_no_legacy_shutdown_dialog(
         )
         assert app.running_strip.winfo_manager() == "pack"
         assert "50%" in app.bottom_progress_lbl.cget("text")
+
+        # 5. Dynamic version display (Single Source of Truth: no hardcoded 'v3.0')
+        import os
+        from unittest.mock import MagicMock, patch
+
+        import src
+
+        assert src.__version__ == "3.1.2"
+        assert app.title() == f"DATA PROTECT v{src.__version__}"
+        assert app.sidebar_version_lbl.cget("text") == f"v{src.__version__} Security"
+        assert "3.0" not in app.sidebar_version_lbl.cget("text")
+
+        # 6. Direct verification of _prepare_and_launch_upgrade (0 AttributeError on system_tray)
+        fake_guard = MagicMock()
+        app.single_instance_guard = fake_guard
+        fake_installer = tmp_path / "DataProtect_Setup_v3.1.2.exe"
+
+        with (
+            patch.object(app.system_tray, "stop") as mock_tray_stop,
+            patch(
+                "src.ui.views.main_window.launch_silent_upgrade",
+                autospec=True,
+                return_value=(True, "Đã khởi chạy tiến trình nâng cấp tự động."),
+            ) as mock_launch,
+            patch("logging.shutdown"),
+            patch("os._exit") as mock_os_exit,
+        ):
+            app._prepare_and_launch_upgrade(fake_installer, restart_minimized=False)
+            mock_tray_stop.assert_called_once()
+            fake_guard.release.assert_called_once()
+            mock_launch.assert_called_once_with(
+                fake_installer,
+                restart_after=True,
+                minimized=False,
+                wait_pid=os.getpid(),
+            )
+            mock_os_exit.assert_not_called()
     finally:
         _teardown_main_window(app)

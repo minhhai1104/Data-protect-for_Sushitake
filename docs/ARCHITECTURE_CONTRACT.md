@@ -1,7 +1,7 @@
-# Hợp Đồng Kiến Trúc Hệ Thống (`ARCHITECTURE_CONTRACT.md` — v3.1.1)
+# Hợp Đồng Kiến Trúc Hệ Thống (`ARCHITECTURE_CONTRACT.md` — v3.1.2)
 
 Dự án: **DATA PROTECT (`Backup-data-to-NAS` — Multi-Folder Encrypted Vault, Selective NAS Sync, Dynamic Cloud Relay & GitHub OTA)**  
-Phiên bản Hợp đồng: `3.1.1`  
+Phiên bản Hợp đồng: `3.1.2`  
 Trạng thái: **LOCKED (Chuẩn mực bắt buộc cho `be-agent`, `fe-agent`, `tester-agent`, `qa-agent`, `devops-agent`)**
 
 ---
@@ -12,7 +12,7 @@ Hệ thống tách biệt tuyệt đối tầng lõi nghiệp vụ (`src/domain/
 
 ```text
 src/
-├── __init__.py                        # __version__ = "3.1.1"
+├── __init__.py                        # __version__ = "3.1.2" (Single Source of Truth cho toàn hệ thống)
 ├── domain/
 │   ├── enums.py                       # ProtocolType, JobLockStatus (incl. PARTIAL), AppAuthMode, UIState...
 │   ├── models.py                      # ProtectedVaultJob, AppSecurityConfig, MultiVaultJobReport, FleetDeviceInfo...

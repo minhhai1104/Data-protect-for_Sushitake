@@ -33,6 +33,7 @@ from urllib.parse import urlparse
 import requests
 from requests.adapters import HTTPAdapter
 
+from src import __version__
 from src.adapters.system.app_logging import SecretSanitizerFilter, get_default_app_data_dir
 from src.adapters.system.notifier import SystemNotifier
 
@@ -712,6 +713,7 @@ class CloudRelayListener(threading.Thread):
         payload = {
             "device_id": self.device_id,
             "device_name": self.device_name,
+            "app_version": __version__,
         }
         try:
             resp = self._session.post(

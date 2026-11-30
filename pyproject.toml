@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "backup-data-to-nas"
-version = "3.1.1"
+version = "3.1.2"
 description = "DATA PROTECT v3.1 — Multi-Folder Encrypted Vault, Selective Synology NAS Sync, 1-Click Fast Pairing & Dynamic Cloud Relay"
 readme = "README.md"
 requires-python = ">=3.11"

@@ -228,6 +228,7 @@ class MainWindow(ctk.CTk):
         self._active_tray_flyout: TrayContextFlyout | None = None
         self._log_count = 0
         self._drawer_open = False
+        self._ota_startup_checked = False
         self._active_async_tasks: set[AsyncTaskRunner] = set()
 
         # Database & Security Services Initialization (Dependency-Injectable for tests)
@@ -250,7 +251,7 @@ class MainWindow(ctk.CTk):
 
         # Appearance & Window Geometry (Zero-Scroll Shell 1040x680)
         ctk.set_default_color_theme("blue")
-        self.title("DATA PROTECT")
+        self.title(f"DATA PROTECT v{__version__}")
         self.geometry("1040x680")
         self.minsize(940, 620)
         self.configure(fg_color=THEME_CANVAS)
@@ -302,6 +303,9 @@ class MainWindow(ctk.CTk):
             self.switch_tab("data_protect")
             if not os.environ.get("PYTEST_CURRENT_TEST"):
                 self._request_status_inspect()
+                if not self._ota_startup_checked:
+                    self._ota_startup_checked = True
+                    self.after(1500, self._auto_check_ota_on_unlock)
 
         # Minimized launch support
         is_startup_minimized = any(
@@ -438,9 +442,13 @@ class MainWindow(ctk.CTk):
         ctk.CTkLabel(
             title_stack, text="DATA PROTECT", font=FONT_TITLE_SM, text_color=THEME_INK_PRIMARY
         ).pack(anchor="w")
-        ctk.CTkLabel(
-            title_stack, text="v3.0 Security", font=FONT_CAPTION, text_color=THEME_INK_MUTED
-        ).pack(anchor="w")
+        self.sidebar_version_lbl = ctk.CTkLabel(
+            title_stack,
+            text=f"v{__version__} Security",
+            font=FONT_CAPTION,
+            text_color=THEME_INK_MUTED,
+        )
+        self.sidebar_version_lbl.pack(anchor="w")
 
         ctk.CTkFrame(self.sidebar, height=1, fg_color=THEME_BORDER_SUBTLE).pack(
             fill="x", padx=12, pady=(0, 14)
@@ -1319,7 +1327,7 @@ class MainWindow(ctk.CTk):
             self.system_tray.set_auth_mode(mode)
 
         if mode == AppAuthMode.AUTHENTICATED_REAL:
-            self.title("DATA PROTECT")
+            self.title(f"DATA PROTECT v{__version__}")
             self.decoy_view.pack_forget()
             self.workspace_host.pack_forget()
             self.bottom_bar.pack(side="bottom", fill="x")
@@ -1333,6 +1341,9 @@ class MainWindow(ctk.CTk):
             self.lift()
             if not os.environ.get("PYTEST_CURRENT_TEST"):
                 self._request_status_inspect()
+                if not self._ota_startup_checked:
+                    self._ota_startup_checked = True
+                    self.after(1500, self._auto_check_ota_on_unlock)
         elif mode == AppAuthMode.DECOY_ANTIVIRUS:
             self.title("DATA PROTECT - Endpoint Anti-Ransomware & Real-Time Shield")
             self.sidebar.pack_forget()
@@ -1501,7 +1512,7 @@ class MainWindow(ctk.CTk):
 
         def _do() -> tuple[bool, None, str]:
             test_text = (
-                "🛡️ <b>DATA PROTECT v3.0</b>\n"
+                f"🛡️ <b>DATA PROTECT v{__version__}</b>\n"
                 f"Thiết bị: <b>[{resolved_name}]</b>\n"
                 "Kết nối điều khiển từ xa hoạt động bình thường!"
             )
@@ -1823,6 +1834,34 @@ class MainWindow(ctk.CTk):
     # OTA Auto-Updater & Remote Update Callbacks
     # ========================================================================
 
+    def _auto_check_ota_on_unlock(self) -> None:
+        """Silently check GitHub Releases once after real authentication."""
+        if self._is_closing or os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+
+        def _worker() -> None:
+            res = check_for_updates(current_version=__version__)
+            if not res.update_available or not res.release_info:
+                return
+
+            def _apply_auto() -> None:
+                if self._is_closing:
+                    return
+                self.settings_view.show_ota_check_result(res)
+                if res.release_info:
+                    tag = res.release_info.tag_name
+                    self.status_summary_lbl.configure(
+                        text=f"🔄 Đã có bản mới {tag} — Vào tab Cài Đặt để nâng cấp 1-Click!"
+                    )
+                    self.append_log(
+                        f"[OTA] Đã có bản cập nhật mới {tag} — Vào mục Cài Đặt -> Cập Nhật Ngay 1-Click."
+                    )
+
+            with contextlib.suppress(Exception):
+                self.after(0, _apply_auto)
+
+        threading.Thread(target=_worker, daemon=True, name="OTAAutoStartupThread").start()
+
     def _handle_check_ota_update(self) -> None:
         """Non-blocking query to GitHub Releases for latest version."""
         self.append_log("[OTA] Đang kiểm tra bản cập nhật mới từ GitHub Releases...")
@@ -1867,7 +1906,7 @@ class MainWindow(ctk.CTk):
                 if ok and path:
                     self.append_log(f"[OTA] {msg}")
                     self.append_log("[OTA] Đang chuẩn bị thoát ứng dụng và khởi chạy nâng cấp tự động...")
-                    self._prepare_and_launch_upgrade(path)
+                    self._prepare_and_launch_upgrade(path, restart_minimized=False)
                 else:
                     self.append_log(f"[OTA] Thất bại khi tải/xác thực cập nhật: {msg}")
 
@@ -1911,7 +1950,7 @@ class MainWindow(ctk.CTk):
                 "Đang khởi chạy Inno Setup nâng cấp im lặng và khởi động lại..."
             )
             self.append_log(f"[OTA] Từ xa: {msg}. Đang khởi chạy Inno Setup...")
-            self.after(1000, lambda: self._prepare_and_launch_upgrade(path))
+            self.after(1000, lambda: self._prepare_and_launch_upgrade(path, restart_minimized=True))
 
         thread = threading.Thread(target=_worker, daemon=True, name="RemoteOTAThread")
         thread.start()
@@ -1930,21 +1969,43 @@ class MainWindow(ctk.CTk):
                 notifier = SystemNotifier(credential_store=self.credential_store)
                 notifier.send_telegram(bot_token=bot_tok, chat_id=chat_id, message=text)
 
-    def _prepare_and_launch_upgrade(self, installer_path: Path) -> None:
+    def _prepare_and_launch_upgrade(
+        self,
+        installer_path: Path,
+        restart_minimized: bool = False,
+    ) -> None:
         """Safely release SingleInstanceGuard and System Tray before spawning installer."""
-        if self.tray_manager:
-            with contextlib.suppress(Exception):
-                self.tray_manager.stop()
+        self._is_closing = True
+        self._stop_telegram_listener()
 
-        if hasattr(self, "_single_instance_guard") and self._single_instance_guard:
+        tray = getattr(self, "system_tray", None)
+        if tray is not None:
             with contextlib.suppress(Exception):
-                self._single_instance_guard.release()
+                tray.stop()
 
-        ok, msg = launch_silent_upgrade(installer_path)
+        guard = getattr(self, "single_instance_guard", None)
+        if guard is not None:
+            with contextlib.suppress(Exception):
+                guard.release()
+
+        import inspect
+
+        launch_fn: Any = launch_silent_upgrade
+        sig = inspect.signature(launch_fn)
+        upgrade_kwargs: dict[str, Any] = {
+            "restart_after": True,
+            "minimized": restart_minimized,
+        }
+        if "wait_pid" in sig.parameters:
+            upgrade_kwargs["wait_pid"] = os.getpid()
+
+        ok, msg = launch_fn(installer_path, **upgrade_kwargs)
         if ok:
             self.append_log(f"[OTA] {msg}")
-            self.after(500, self.destroy)
+            logging.shutdown()
+            self.after(250, lambda: os._exit(0))
         else:
+            self._is_closing = False
             self.append_log(f"[OTA] Không thể khởi chạy bộ cài đặt: {msg}")
 
     def _reload_all_data(self, selected_profile_id: str | None = None) -> None:

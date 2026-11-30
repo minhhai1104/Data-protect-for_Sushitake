@@ -1,8 +1,61 @@
 # -*- mode: python ; coding: utf-8 -*-
+import re
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.utils.win32.versioninfo import (
+    FixedFileInfo,
+    StringFileInfo,
+    StringStruct,
+    StringTable,
+    VarFileInfo,
+    VarStruct,
+    VSVersionInfo,
+)
 
 BASE_DIR = Path(globals().get("SPECPATH", ".")).resolve()
+
+
+def _read_app_version() -> str:
+    init_text = (BASE_DIR / "src" / "__init__.py").read_text(encoding="utf-8")
+    m = re.search(r'__version__\s*=\s*"([^"]+)"', init_text)
+    return m.group(1) if m else "3.1.2"
+
+
+APP_VERSION = _read_app_version()
+_ver_parts = ([int(x) for x in APP_VERSION.split(".") if x.isdigit()] + [0, 0, 0, 0])[:4]
+_ver_tuple = (_ver_parts[0], _ver_parts[1], _ver_parts[2], _ver_parts[3])
+
+VERSION_INFO = VSVersionInfo(
+    ffi=FixedFileInfo(
+        filevers=_ver_tuple,
+        prodvers=_ver_tuple,
+        mask=0x3F,
+        flags=0x0,
+        OS=0x40004,
+        fileType=0x1,
+        subtype=0x0,
+        date=(0, 0),
+    ),
+    kids=[
+        StringFileInfo(
+            [
+                StringTable(
+                    "040904B0",
+                    [
+                        StringStruct("CompanyName", "DATA PROTECT Security"),
+                        StringStruct("FileDescription", f"DATA PROTECT v{APP_VERSION}"),
+                        StringStruct("FileVersion", f"{APP_VERSION}.0"),
+                        StringStruct("InternalName", "DataProtect"),
+                        StringStruct("OriginalFilename", "DataProtect.exe"),
+                        StringStruct("ProductName", "DATA PROTECT"),
+                        StringStruct("ProductVersion", APP_VERSION),
+                    ],
+                )
+            ]
+        ),
+        VarFileInfo([VarStruct("Translation", [1033, 1200])]),
+    ],
+)
 
 datas = [
     (str(BASE_DIR / "src" / "ui" / "theme"), "src/ui/theme"),
@@ -115,7 +168,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="DataProtect_3.1.1_Standalone",
+    name=f"DataProtect_{APP_VERSION}_Standalone",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -128,5 +181,6 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    version=VERSION_INFO,
     icon=[str(BASE_DIR / "assets" / "icon.ico")],
 )

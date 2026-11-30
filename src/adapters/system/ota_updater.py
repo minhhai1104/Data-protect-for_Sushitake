@@ -25,6 +25,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from src import __version__
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_REPO_SLUG = "minhhai1104/Data-protect-for_Sushitake"
@@ -116,7 +118,7 @@ def compare_semantic_versions(v1: str, v2: str) -> int:
 
 def check_for_updates(
     repo_slug: str = DEFAULT_REPO_SLUG,
-    current_version: str = "3.1.0",
+    current_version: str = __version__,
     github_token: str | None = None,
     timeout_sec: float = 10.0,
 ) -> UpdateCheckResult:
@@ -228,7 +230,7 @@ def _fetch_expected_sha256(checksums_url: str, filename: str, timeout_sec: float
     """Download and parse expected SHA-256 hash for filename from checksums file."""
     if not checksums_url or not checksums_url.strip().lower().startswith("https://"):
         return None
-    headers = {"User-Agent": "DataProtect-OTA-Updater/3.1.0"}
+    headers = {"User-Agent": f"DataProtect-OTA-Updater/{__version__}"}
     req = urllib.request.Request(checksums_url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
@@ -303,7 +305,7 @@ def download_and_verify_update(
             part_path.unlink(missing_ok=True)
         return False, None, "Giao thức không an toàn: checksums_url bắt buộc phải tồn tại và dùng HTTPS."
 
-    headers = {"User-Agent": "DataProtect-OTA-Updater/3.1.0"}
+    headers = {"User-Agent": f"DataProtect-OTA-Updater/{__version__}"}
     req = urllib.request.Request(inst_url, headers=headers)
 
     hasher = hashlib.sha256()
@@ -427,17 +429,23 @@ def launch_silent_upgrade(
     installer_path: Path | str,
     restart_after: bool = True,
     minimized: bool = True,
+    target_install_dir: Path | str | None = None,
+    wait_pid: int | None = None,
+    portable_test: bool = False,
 ) -> tuple[bool, str]:
-    """Execute Inno Setup installer in silent background mode to apply upgrade.
+    """Execute Inno Setup installer directly in silent mode to apply upgrade.
 
-    Generates a detached Windows batch script (%TEMP%\\dataprotect_ota_apply.bat)
-    to wait for the parent process, run Inno Setup with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`,
-    conditionally relaunch DataProtect.exe, clean up the installer, and self-delete.
+    Launches DataProtect_Setup_v*.exe directly with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`
+    and `/WAITPID=<pid>` so Inno Setup waits for the parent process to release file locks
+    without relying on intermediate batch scripts in %TEMP%.
 
     Args:
         installer_path: Path to DataProtect_Setup_v*.exe.
-        restart_after: Whether to restart DataProtect.exe after upgrade.
-        minimized: Whether to append `--minimized` on application relaunch.
+        restart_after: Whether Inno Setup should restart DataProtect.exe after upgrade.
+        minimized: Whether to relaunch with `--minimized` (False passes `/OPENUI=1`).
+        target_install_dir: Optional target directory override (`/DIR=...`).
+        wait_pid: Process ID for Inno Setup to wait on before replacing files.
+        portable_test: If True, passes `/PORTABLETEST=1` to skip Registry/Desktop icons.
 
     Returns:
         tuple[success, message]
@@ -446,47 +454,33 @@ def launch_silent_upgrade(
     if not path.is_file():
         return False, f"File bộ cài không tồn tại: {path}"
 
-    bat_path = Path(tempfile.gettempdir()) / "dataprotect_ota_apply.bat"
-
-    lines = [
-        "@echo off",
-        "chcp 65001 >nul",
-        "ping 127.0.0.1 -n 2 >nul",
-        f'start "" /wait "{path}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART',
+    active_pid = wait_pid if wait_pid is not None else os.getpid()
+    cmd = [
+        str(path),
+        "/VERYSILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        f"/WAITPID={active_pid}",
     ]
 
-    if restart_after:
-        app_exe = Path(r"C:\DataProtect\DataProtect.exe")
-        flag = " --minimized" if minimized else ""
-        lines.append(f'if exist "{app_exe}" (')
-        lines.append(f'    start "" "{app_exe}"{flag}')
-        lines.append(")")
+    if target_install_dir is not None:
+        cmd.append(f"/DIR={Path(target_install_dir).resolve()}")
 
-    lines.append(f'del /f /q "{path}" >nul 2>&1')
-    lines.append('(goto) 2>nul & del "%~f0"')
-    lines.append("")
+    if portable_test:
+        cmd.append("/PORTABLETEST=1")
 
-    bat_content = "\r\n".join(lines)
+    if not restart_after:
+        cmd.append("/NOAUTORESTART=1")
+    elif not minimized:
+        cmd.append("/OPENUI=1")
+
     try:
-        bat_path.write_bytes(bat_content.encode("utf-8"))
-    except OSError as err:
-        return False, f"Không thể tạo script cập nhật nền: {err}"
-
-    cmd = ["cmd.exe", "/c", str(bat_path)]
-    try:
-        creationflags = 0
-        if sys.platform == "win32":
-            creationflags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(
-                subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
-            )
-
         subprocess.Popen(
             cmd,
-            creationflags=creationflags,
             close_fds=(sys.platform != "win32"),
         )
-        logger.info("Launched silent upgrade batch script: %s", bat_path)
+        logger.info("Launched silent upgrade installer directly: %s", cmd)
         return True, "Đã khởi chạy tiến trình nâng cấp tự động."
     except Exception as err:
-        logger.error("Failed to launch upgrade script: %s", err)
+        logger.error("Failed to launch upgrade installer: %s", err)
         return False, f"Lỗi khởi chạy trình cài đặt: {err}"
