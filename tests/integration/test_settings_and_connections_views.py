@@ -109,6 +109,29 @@ def test_e2e_settings_autosave_decoy_pin_bruteforce_persistence_and_recovery_mod
         loaded_z = catalog.get_zalo_vault_config()
         assert loaded_z is not None and loaded_z.auto_wipe_on_tailscale_drop is False
 
+        assert sv.zalo_offline_block_var.get() is False
+        sv.zalo_offline_block_var.set(True)
+        sv._on_zalo_offline_block_switched()
+        assert catalog.get_setting("zalo_offline_block_when_locked") == "1"
+        deadline_zb = time.monotonic() + 5.0
+        while time.monotonic() < deadline_zb:
+            app.update()
+            if mv_service.is_zalo_offline_block_when_locked() is True:
+                break
+            time.sleep(0.02)
+        assert mv_service.is_zalo_offline_block_when_locked() is True
+
+        sv.zalo_offline_block_var.set(False)
+        sv._on_zalo_offline_block_switched()
+        assert catalog.get_setting("zalo_offline_block_when_locked") == "0"
+        deadline_zb2 = time.monotonic() + 5.0
+        while time.monotonic() < deadline_zb2:
+            app.update()
+            if mv_service.is_zalo_offline_block_when_locked() is False:
+                break
+            time.sleep(0.02)
+        assert mv_service.is_zalo_offline_block_when_locked() is False
+
         sv._on_theme_selected("Sáng")
         assert catalog.get_setting("ui_theme") == "Light"
 

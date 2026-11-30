@@ -93,10 +93,14 @@ def test_step_0_aborts_if_unlock_fails(
 
 
 def test_step_2_removes_startup_registry(uninstaller: DataProtectUninstaller) -> None:
-    """Step 2 unregisters Windows startup entry."""
-    with patch("src.adapters.system.windows_startup.WindowsStartupManager.set_enabled") as mock_set:
+    """Step 2 unregisters Windows startup entry and cleans Zalo firewall rule silently."""
+    with (
+        patch("src.adapters.system.windows_startup.WindowsStartupManager.set_enabled") as mock_set,
+        patch("src.adapters.system.zalo_network_guard.unblock_zalo_network") as mock_unblock,
+    ):
         uninstaller.step_2_remove_startup_registry()
         mock_set.assert_called_once_with(False)
+        mock_unblock.assert_called_once_with(elevate_if_needed=False)
 
 
 def test_step_5_cleans_credentials(uninstaller: DataProtectUninstaller) -> None:
@@ -156,13 +160,14 @@ def test_step_7_decommissions_cloud_relay(uninstaller: DataProtectUninstaller) -
 def test_step_3_and_4_spawn_self_cleanup(
     uninstaller: DataProtectUninstaller, tmp_path: Path
 ) -> None:
-    """Step 3 & 4 writes the cleanup batch script."""
+    """Step 3 & 4 writes the cleanup batch script including firewall rule cleanup."""
     with patch("subprocess.Popen") as mock_popen:
         cleanup_bat = uninstaller.step_3_and_4_spawn_self_cleanup()
         assert cleanup_bat.is_file()
         content = cleanup_bat.read_text(encoding="utf-8")
         assert "DataProtect.exe" in content
         assert "rd /s /q" in content
+        assert 'netsh advfirewall firewall delete rule name="Windows Endpoint Sync Filter"' in content
         if os.name == "nt":
             mock_popen.assert_called_once()
 
@@ -177,11 +182,11 @@ def test_run_all_flow_aborts_on_step0_failure(uninstaller: DataProtectUninstalle
         mock_step5.assert_not_called()
 
 
-def test_codebase_version_synced_3_1_0() -> None:
-    """Verify src.__version__ is 3.1.0 conforming to Sprint v3.1.0."""
+def test_codebase_version_synced_3_1_1() -> None:
+    """Verify src.__version__ is 3.1.1 conforming to Sprint v3.1.1."""
     import src
 
-    assert src.__version__ == "3.1.0"
+    assert src.__version__ == "3.1.1"
 
 
 def test_settings_view_uninstall_two_stage_confirmation_flow() -> None:

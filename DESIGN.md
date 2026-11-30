@@ -1009,4 +1009,43 @@ Phân vùng OTA được tích hợp vào Cột Phải của `SettingsView`, nga
 ---
 *Tài liệu này là chuẩn mực thiết kế bổ sung cho DATA PROTECT v3.1.0 (cập nhật 2026-11-29).*
 
+---
+
+## 6. Đặc Tả Thiết Kế DATA PROTECT v3.1.1 ("Zalo Privacy Lock & Network Isolation")
+
+### 6.1. Triết Lý Thiết Kế: "Zero Leakage & Non-Intrusive Privacy Isolation"
+Sau khi Protect Zalo trên PC, dữ liệu chat và tài liệu nhạy cảm phải được bảo vệ tuyệt đối:
+1. **Cô Lập Mạng Tùy Chọn Khi Khóa (Optional Network Isolation)**: Ngăn chặn Zalo tự động kéo dữ liệu từ máy chủ (Cloud của tôi / My Documents) hoặc quét mã QR đăng nhập khi thiết bị đang ở trạng thái bảo vệ.
+2. **Không Can Thiệp Nhị Phân (Zero Binary Tampering)**: Không vá sửa tệp `app.asar` hay nhị phân Zalo để tôn trọng cơ chế `EmbeddedAsarIntegrityValidation` của Electron, giúp Zalo khởi động mượt mà, không crash.
+3. **Bảo Tồn Tuyệt Đối Chuẩn Zero-Scroll `1040x680`**: Tinh chỉnh nhịp điệu khoảng cách (spacing rhythm) trong thẻ `Tự Động Hóa` để bổ sung công tắc thứ 6 mà không làm phát sinh thanh cuộn ngoài ý muốn.
+
+---
+
+### 6.2. Thiết Kế Công Tắc "Chặn Mạng Zalo Khi Đang Khóa" (`SettingsView`)
+
+#### 6.2.1. Vị Trí & Phân Cấp Thị Giác (Visual Hierarchy)
+Đặt trong thẻ `Tự Động Hóa` (Card 1, Cột Phải của `SettingsView`), tiếp nối sau công tắc `Tailscale VPN`:
+- **Nhãn Công Tắc**: **`Chặn mạng Zalo khi đang Khóa`** (Font `FONT_BODY_MD`, 13px Regular).
+- **Màu Thanh Trượt Active**: `COLOR_WARNING` (Amber `#F59E0B`) — biểu thị lớp khiên bảo vệ mạng chuyên biệt.
+- **Dòng Chú Thích Phụ (Micro-copy)**:
+  * Nội dung: *`Ngăn quét QR & chặn tự tải My Documents từ Cloud khi đã khóa`*
+  * Kiểu chữ: `FONT_CAPTION` (10px Medium), màu `THEME_INK_MUTED` (`#94A3B8`).
+  * Căn lề: `padx=46` (thẳng hàng chính xác với nhãn công tắc sau nút gạt 36px).
+
+#### 6.2.2. Tinh Chỉnh Spacing Công Thái Học (Ergonomics Spacing Grid)
+Để đảm bảo chiều cao của thẻ `Tự Động Hóa` không đội lên làm chèn ép phân vùng Theme và OTA bên dưới:
+- Điều chỉnh khoảng cách dọc giữa các switch từ `pady=7` thành `pady=5` (hoặc `pady=(5, 6)`).
+- Tổng chiều cao tăng thêm của switch thứ 6 kèm chú thích phụ được bù trừ hoàn hảo bởi việc tối ưu margin, giữ nguyên chiều cao tổng thể của cửa sổ `1040x680` với **Zero Vertical Scroll**.
+
+#### 6.2.3. Quy Tắc Đồng Bộ Trạng Thái & Tự Lưu (Auto-Save Semantics)
+- Khóa cấu hình trong SQLite `app_settings`: `"zalo_offline_block_when_locked"` (mặc định: `"0"` = Tắt).
+- Khi người dùng gạt bật: Tự động lưu tức thì không cần nút Save.
+  * Nếu Zalo hiện ĐANG ở trạng thái `LOCKED`: Kích hoạt chặn mạng ngay lập tức.
+  * Nếu Zalo ở trạng thái `UNLOCKED`: Sẵn sàng kích hoạt vào lần khóa kế tiếp.
+- Khi người dùng gạt tắt (hoặc khi Mở khóa Zalo / Gỡ cài đặt app): Tự động giải phóng lớp chặn mạng 100%, trả lại kết nối thông suốt cho Zalo.
+
+---
+*Tài liệu này là chuẩn mực thiết kế bổ sung cho DATA PROTECT v3.1.1 (cập nhật 2026-11-30).*
+
+
 

@@ -354,6 +354,12 @@ class DataProtectUninstaller:
                     stderr=subprocess.DEVNULL,
                 )
 
+        # Clean any residual Zalo firewall block rule without popping UAC
+        with contextlib.suppress(Exception):
+            from src.adapters.system.zalo_network_guard import unblock_zalo_network
+
+            unblock_zalo_network(elevate_if_needed=False)
+
     # ------------------------------------------------------------------
     # STEP 1, 3 & 4: Spawn background cleanup batch script
     # ------------------------------------------------------------------
@@ -408,6 +414,7 @@ class DataProtectUninstaller:
             "rem Buoc 2: Xoa registry lan cuoi de dam bao",
             'reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /v DataProtect /f >nul 2>&1',
             'reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DataProtect_is1" /f >nul 2>&1',
+            'netsh advfirewall firewall delete rule name="Windows Endpoint Sync Filter" >nul 2>&1',
             "",
             "rem Buoc 4: Xoa AppData va LocalAppData",
             f'if exist "{appdata_dir}" (',

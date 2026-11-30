@@ -116,6 +116,43 @@ def _isolate_windows_runtime_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(tk.Misc, "clipboard_append", _fake_clip_append)
     monkeypatch.setattr(tk.Misc, "clipboard_get", _fake_clip_get)
 
+    # Guard against real Windows UAC prompts (ShellExecuteExW) and real netsh firewall edits
+    import subprocess as _sp
+
+    _orig_sp_run = _sp.run
+    _fake_fw_blocked = [False]
+
+    def _safe_no_uac_elevated_bat(
+        bat_path: Path, timeout_sec: float = 10.0  # noqa: ARG001
+    ) -> tuple[bool, str]:
+        with contextlib.suppress(OSError):
+            bat_path.unlink(missing_ok=True)
+        return False, "Blocked real UAC elevation in pytest environment."
+
+    def _safe_netsh_subprocess_run(cmd: object, *args: object, **kwargs: object) -> object:
+        if isinstance(cmd, (list, tuple)) and len(cmd) > 0 and str(cmd[0]).lower() == "netsh":
+            joined = " ".join(str(c) for c in cmd).lower()
+            if "show" in joined and "rule" in joined:
+                rc = 0 if _fake_fw_blocked[0] else 1
+                return _sp.CompletedProcess(cmd, rc, stdout="", stderr="")
+            if "add" in joined and "rule" in joined:
+                _fake_fw_blocked[0] = True
+                return _sp.CompletedProcess(cmd, 0, stdout="Ok.", stderr="")
+            if "delete" in joined and "rule" in joined:
+                _fake_fw_blocked[0] = False
+                return _sp.CompletedProcess(cmd, 0, stdout="Ok.", stderr="")
+            return _sp.CompletedProcess(cmd, 1, stdout="", stderr="Blocked netsh in pytest")
+        return _orig_sp_run(cmd, *args, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(
+        "src.adapters.system.zalo_network_guard._run_elevated_bat",
+        _safe_no_uac_elevated_bat,
+    )
+    monkeypatch.setattr(
+        "src.adapters.system.zalo_network_guard.subprocess.run",
+        _safe_netsh_subprocess_run,
+    )
+
 
 def _tk_window_alive(window: object) -> bool:
     try:

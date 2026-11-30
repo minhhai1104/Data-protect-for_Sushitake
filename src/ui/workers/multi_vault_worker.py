@@ -140,6 +140,7 @@ class MultiVaultWorkerThread(threading.Thread):
         recovery_key: str = "",
         target_override_dir: str | None = None,
         remove_vault_after: bool = False,
+        allow_elevation: bool = True,
     ) -> None:
         super().__init__(name=f"MultiVaultWorker-{action}", daemon=True)
         self.event_queue = event_queue
@@ -155,6 +156,7 @@ class MultiVaultWorkerThread(threading.Thread):
         self.recovery_key = recovery_key
         self.target_override_dir = target_override_dir
         self.remove_vault_after = remove_vault_after
+        self.allow_elevation = allow_elevation
         self._cancel_requested = threading.Event()
         self._last_progress_ts = 0.0
         self._last_phase = ""
@@ -367,11 +369,17 @@ class MultiVaultWorkerThread(threading.Thread):
                 self.event_queue.put(report)
 
             elif self.action == "PANIC_LOCK":
-                report = self.service.panic_emergency_lock_all(
-                    sync_to_nas=self.sync_to_nas,
-                    progress_cb=progress_cb,
-                    cancel_event=self._cancel_requested,
-                )
+                import inspect
+
+                sig = inspect.signature(self.service.panic_emergency_lock_all)
+                panic_kwargs: dict[str, Any] = {
+                    "sync_to_nas": self.sync_to_nas,
+                    "progress_cb": progress_cb,
+                    "cancel_event": self._cancel_requested,
+                }
+                if "allow_elevation" in sig.parameters:
+                    panic_kwargs["allow_elevation"] = self.allow_elevation
+                report = self.service.panic_emergency_lock_all(**panic_kwargs)
                 self.event_queue.put(report)
 
             else:

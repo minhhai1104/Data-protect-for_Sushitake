@@ -23,6 +23,7 @@ from typing import Any
 
 import customtkinter as ctk
 
+from src import __version__
 from src.adapters.security.hardware_key import get_or_create_recovery_key
 from src.adapters.system.ota_updater import (
     DownloadProgress,
@@ -587,6 +588,7 @@ class SettingsView(ctk.CTkFrame):
         on_toggle_auto_lock_minimize: Callable[[bool], None] | None = None,
         on_toggle_toast: Callable[[bool], None] | None = None,
         on_toggle_tailscale_wipe: Callable[[bool], None] | None = None,
+        on_toggle_zalo_offline_block: Callable[[bool], None] | None = None,
         on_change_theme: Callable[[str], None] | None = None,
         on_save_zalo_config: Callable[[ZaloVaultConfig], None] | None = None,
         on_vacuum_db: Callable[[], None] | None = None,
@@ -606,6 +608,7 @@ class SettingsView(ctk.CTkFrame):
         self.on_toggle_auto_lock_minimize = on_toggle_auto_lock_minimize
         self.on_toggle_toast = on_toggle_toast
         self.on_toggle_tailscale_wipe = on_toggle_tailscale_wipe
+        self.on_toggle_zalo_offline_block = on_toggle_zalo_offline_block
         self.on_change_theme = on_change_theme
         self.on_save_zalo_config = on_save_zalo_config
         self.on_vacuum_db = on_vacuum_db
@@ -906,7 +909,7 @@ class SettingsView(ctk.CTkFrame):
         right_col = ctk.CTkFrame(grid, fg_color="transparent")
         right_col.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
 
-        # Card 1: 5 Auto-Save Switches
+        # Card 1: 6 Auto-Save Switches
         auto_card = ctk.CTkFrame(
             right_col,
             fg_color=THEME_SURFACE_CARD,
@@ -914,7 +917,7 @@ class SettingsView(ctk.CTkFrame):
             border_width=1,
             border_color=THEME_BORDER_SUBTLE,
         )
-        auto_card.pack(fill="x", pady=(0, 12))
+        auto_card.pack(fill="x", pady=(0, 8))
 
         ctk.CTkLabel(
             auto_card,
@@ -922,7 +925,7 @@ class SettingsView(ctk.CTkFrame):
             font=FONT_TITLE_SM,
             text_color=THEME_INK_PRIMARY,
             anchor="w",
-        ).pack(fill="x", padx=18, pady=(14, 10))
+        ).pack(fill="x", padx=18, pady=(12, 6))
 
         self.startup_var = ctk.BooleanVar(value=False)
         self.startup_switch = ctk.CTkSwitch(
@@ -933,7 +936,7 @@ class SettingsView(ctk.CTkFrame):
             progress_color=COLOR_INFO,
             command=self._on_startup_switched,
         )
-        self.startup_switch.pack(anchor="w", padx=18, pady=7)
+        self.startup_switch.pack(anchor="w", padx=18, pady=3)
 
         self.minimize_tray_var = ctk.BooleanVar(value=True)
         self.minimize_tray_switch = ctk.CTkSwitch(
@@ -944,7 +947,7 @@ class SettingsView(ctk.CTkFrame):
             progress_color=COLOR_INFO,
             command=self._on_minimize_tray_switched,
         )
-        self.minimize_tray_switch.pack(anchor="w", padx=18, pady=7)
+        self.minimize_tray_switch.pack(anchor="w", padx=18, pady=3)
 
         self.auto_lock_var = ctk.BooleanVar(value=True)
         self.auto_lock_switch = ctk.CTkSwitch(
@@ -955,7 +958,7 @@ class SettingsView(ctk.CTkFrame):
             progress_color=COLOR_INFO,
             command=self._on_auto_lock_switched,
         )
-        self.auto_lock_switch.pack(anchor="w", padx=18, pady=7)
+        self.auto_lock_switch.pack(anchor="w", padx=18, pady=3)
 
         self.toast_var = ctk.BooleanVar(value=True)
         self.toast_switch = ctk.CTkSwitch(
@@ -966,7 +969,7 @@ class SettingsView(ctk.CTkFrame):
             progress_color=COLOR_INFO,
             command=self._on_toast_switched,
         )
-        self.toast_switch.pack(anchor="w", padx=18, pady=7)
+        self.toast_switch.pack(anchor="w", padx=18, pady=3)
 
         self.tailscale_wipe_var = ctk.BooleanVar(value=True)
         self.tailscale_wipe_switch = ctk.CTkSwitch(
@@ -977,7 +980,26 @@ class SettingsView(ctk.CTkFrame):
             progress_color=COLOR_WARNING,
             command=self._on_tailscale_wipe_switched,
         )
-        self.tailscale_wipe_switch.pack(anchor="w", padx=18, pady=(7, 16))
+        self.tailscale_wipe_switch.pack(anchor="w", padx=18, pady=3)
+
+        self.zalo_offline_block_var = ctk.BooleanVar(value=False)
+        self.zalo_offline_block_switch = ctk.CTkSwitch(
+            auto_card,
+            text="Chặn mạng Zalo khi đang Khóa",
+            variable=self.zalo_offline_block_var,
+            font=FONT_BODY_MD,
+            progress_color=COLOR_WARNING,
+            command=self._on_zalo_offline_block_switched,
+        )
+        self.zalo_offline_block_switch.pack(anchor="w", padx=18, pady=3)
+
+        ctk.CTkLabel(
+            auto_card,
+            text="Ngăn quét QR & chặn tự tải My Documents từ Cloud khi đã khóa",
+            font=FONT_CAPTION,
+            text_color=THEME_INK_MUTED,
+            anchor="w",
+        ).pack(fill="x", padx=46, pady=(1, 6))
 
         # Card 2: Giao Diện
         theme_card = ctk.CTkFrame(
@@ -987,7 +1009,7 @@ class SettingsView(ctk.CTkFrame):
             border_width=1,
             border_color=THEME_BORDER_SUBTLE,
         )
-        theme_card.pack(fill="x", pady=(0, 10))
+        theme_card.pack(fill="x", pady=(0, 8))
 
         ctk.CTkLabel(
             theme_card,
@@ -995,7 +1017,7 @@ class SettingsView(ctk.CTkFrame):
             font=FONT_TITLE_SM,
             text_color=THEME_INK_PRIMARY,
             anchor="w",
-        ).pack(fill="x", padx=18, pady=(14, 6))
+        ).pack(fill="x", padx=18, pady=(10, 2))
 
         ctk.CTkLabel(
             theme_card,
@@ -1003,20 +1025,20 @@ class SettingsView(ctk.CTkFrame):
             font=FONT_CAPTION,
             text_color=THEME_INK_MUTED,
             anchor="w",
-        ).pack(fill="x", padx=18, pady=(0, 10))
+        ).pack(fill="x", padx=18, pady=(0, 6))
 
         self.theme_seg = ctk.CTkSegmentedButton(
             theme_card,
             values=["Tối", "Sáng", "Hệ thống"],
             font=FONT_BODY_MD,
-            height=36,
+            height=32,
             corner_radius=RADII.MD,
             selected_color=COLOR_INFO,
             selected_hover_color=COLOR_INFO_HOVER,
             command=self._on_theme_selected,
         )
         self.theme_seg.set("Tối")
-        self.theme_seg.pack(fill="x", padx=18, pady=(0, 16))
+        self.theme_seg.pack(fill="x", padx=18, pady=(0, 10))
 
         # Card 3: Cập Nhật Hệ Thống (OTA Auto-Updater)
         ota_card = ctk.CTkFrame(
@@ -1052,7 +1074,7 @@ class SettingsView(ctk.CTkFrame):
 
         self.ota_version_lbl = ctk.CTkLabel(
             ver_row,
-            text="Phiên bản hiện tại: v3.1.0",
+            text=f"Phiên bản hiện tại: v{__version__}",
             font=FONT_BODY_SM,
             text_color=THEME_INK_SECONDARY,
             anchor="w",
@@ -1221,12 +1243,17 @@ class SettingsView(ctk.CTkFrame):
         auto_lock_on_minimize: bool = True,
         windows_toast_enabled: bool = True,
         zalo_config: ZaloVaultConfig | None = None,
+        zalo_offline_block_when_locked: bool = False,
+        zalo_offline_block: bool = False,
     ) -> None:
         self.theme_seg.set(_MODE_TO_THEME_LABEL.get(ui_theme.lower(), "Tối"))
         self.startup_var.set(bool(windows_startup))
         self.minimize_tray_var.set(bool(minimize_to_tray))
         self.auto_lock_var.set(bool(auto_lock_on_minimize))
         self.toast_var.set(bool(windows_toast_enabled))
+        self.zalo_offline_block_var.set(
+            bool(zalo_offline_block_when_locked or zalo_offline_block)
+        )
         if zalo_config is not None:
             self.current_zalo_config = zalo_config
             self.tailscale_wipe_var.set(bool(zalo_config.auto_wipe_on_tailscale_drop))
@@ -1342,6 +1369,10 @@ class SettingsView(ctk.CTkFrame):
         if self.on_toggle_tailscale_wipe:
             self.on_toggle_tailscale_wipe(enabled)
 
+    def _on_zalo_offline_block_switched(self) -> None:
+        if self.on_toggle_zalo_offline_block:
+            self.on_toggle_zalo_offline_block(bool(self.zalo_offline_block_var.get()))
+
     def _on_theme_selected(self, label: str) -> None:
         mode = _THEME_LABEL_TO_MODE.get(label, "Dark")
         ctk.set_appearance_mode(mode)
@@ -1396,7 +1427,7 @@ class SettingsView(ctk.CTkFrame):
             self.ota_update_banner.pack(fill="x", padx=18, pady=(4, 6), before=self.ota_status_lbl)
         else:
             self.ota_status_lbl.configure(
-                text="✓ Bạn đang sử dụng phiên bản mới nhất (v3.1.0).",
+                text=f"✓ Bạn đang sử dụng phiên bản mới nhất (v{__version__}).",
                 text_color=COLOR_SUCCESS,
             )
             self.ota_update_banner.pack_forget()

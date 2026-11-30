@@ -102,7 +102,10 @@ def test_emergency_panic_protect_full_lifecycle(mock_repos) -> None:
                 "DATA PROTECT",
                 "Bắt đầu chạy Bảo vệ toàn bộ Dữ liệu và Zalo",
             )
-            mock_start_mv.assert_called_once_with(action="PANIC_LOCK")
+            mock_start_mv.assert_called_once_with(
+                action="PANIC_LOCK",
+                allow_elevation=False,
+            )
 
         # Phase 2: Test successful PANIC_LOCK completion event
         mock_tele = MagicMock()

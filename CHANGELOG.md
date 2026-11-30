@@ -4,6 +4,26 @@ Toàn bộ các thay đổi quan trọng của dự án **`Backup-data-to-NAS`**
 
 ---
 
+## [3.1.1] - 2026-11-30
+
+### 🛡️ Chặn Mạng Zalo Cấp Nhân Khi Đang Khóa (`ZaloNetworkGuard`) & Chống Rò Rỉ `My Documents` Khi Quét QR
+
+#### Added & Changed
+- **Lá Chắn Chặn Mạng Zalo Cấp Kernel (`src/adapters/system/zalo_network_guard.py`)**:
+  - Bổ sung cơ chế khóa mạng chủ động qua **Windows Filtering Platform (`netsh advfirewall firewall`)** với tên rule trung tính chuẩn OPSEC **`"Windows Endpoint Sync Filter"`** chặn 100% gói tin TCP/UDP của mọi tiến trình `Zalo.exe` ngay tại nhân hệ điều hành.
+  - Khắc phục triệt để hạn chế tự động fallback `,direct://` của Chromium Network Stack trong `Zalo-26.11.20` (`app.asar` / `main.js`) mà hoàn toàn không cần sửa đổi 1 byte nào của tệp `app.asar` (bảo toàn 100% chữ ký số Authenticode và cơ chế `EmbeddedAsarIntegrityValidation`).
+  - Khi đang khóa két và bật tùy chọn chặn mạng: Mở ứng dụng Zalo lên hoàn toàn không tải được mã QR đăng nhập, không thể quét QR đăng nhập tài khoản mới và ngăn chặn tuyệt đối việc tự động kéo tin nhắn `My Documents` (Cloud của tôi) từ máy chủ ZCloud về máy tính.
+  - Kiểm tra trạng thái rule ở user-mode (`is_zalo_network_blocked()`) không cần UAC; gộp toàn bộ thao tác thêm/xóa rule của mọi đường dẫn `Zalo.exe` vào **1 lệnh `cmd.exe /c` duy nhất** qua `ShellExecuteExW("runas", SEE_MASK_NOCLOSEPROCESS)` + `WaitForSingleObject`, và tuyệt đối không bật UAC khi chạy ngầm (`allow_elevation=False` cho lệnh `/khoa` từ xa hoặc Stealth).
+- **Tích Hợp Luồng Khóa / Mở Khóa & Gỡ Cài Đặt (`src/services/multi_vault_service.py`, `src/adapters/system/uninstaller.py`)**:
+  - Tự động kích hoạt `block_zalo_network()` khi khóa két Zalo hoặc `Protect Khẩn Cấp` (nếu người dùng bật công tắc) và **luôn tự động gọi `unblock_zalo_network()`** trước khi mở lại Zalo khi khôi phục (`unlock_job`).
+  - Dọn sạch rule tường lửa `"Windows Endpoint Sync Filter"` trong tiến trình gỡ cài đặt (`step_2_remove_startup_registry` và tập lệnh `cleanup_bat`).
+- **Công Tắc Cài Đặt Tùy Chọn (`src/ui/views/settings_view.py`, `src/ui/views/main_window.py`)**:
+  - Bổ sung công tắc Auto-Save thứ 6 **`"Chặn mạng Zalo khi đang Khóa"`** (`zalo_offline_block_when_locked`, mặc định Tắt để giữ trải nghiệm mở Zalo mượt mà cho người dùng thông thường) trong thẻ *Hành Vi Tự Động & Bảo Vệ*, đảm bảo chuẩn Zero-Scroll `1040x680`.
+- **Đồng Bộ Phiên Bản & Đóng Gói `v3.1.1` (`src/__init__.py`, `pyproject.toml`, `build_package.py`, `DataProtect.spec`, `DataProtect_onefile.spec`, `installer/DataProtect_Setup.iss`, `CaiDat.bat`, `HuongDan-SuDung.txt`)**:
+  - Nâng đồng bộ phiên bản lên `3.1.1` và bổ sung `src.adapters.system.zalo_network_guard`, `src.adapters.system.ota_updater` vào `hiddenimports` của PyInstaller.
+
+---
+
 ## [3.1.0] - 2026-11-29
 
 ### 🚀 Ghép Nối Nhanh 1-Chạm (DP-PAIR), Cập Nhật Phần Mềm OTA Từ Xa & Khắc Phục Triệt Để Mở Zalo Sau Protect

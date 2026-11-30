@@ -39,6 +39,7 @@ from src.adapters.storage.factory import create_storage_adapter
 from src.adapters.storage.local_fs import create_file_snapshot, normalize_windows_path
 from src.adapters.system.process_ctl import launch_zalo_app, terminate_zalo_processes
 from src.adapters.system.wol import send_wake_on_lan
+from src.adapters.system.zalo_network_guard import block_zalo_network, unblock_zalo_network
 from src.adapters.system.zalo_shield import disable_anti_sync_shield, enable_anti_sync_shield
 from src.domain.enums import JobLockStatus
 from src.domain.models import (
@@ -114,6 +115,7 @@ class MultiVaultService:
         self.credential_store = credential_store
         self.device_id = (device_id or "default_pc").strip() or "default_pc"
         self._zalo_skip_browser_cache = True
+        self._zalo_offline_block_when_locked = False
         self._jobs: dict[str, ProtectedVaultJob] = {}
         self._load_or_seed_jobs()
 
@@ -164,6 +166,48 @@ class MultiVaultService:
         """Configure whether Zalo Browser Cache directories are excluded & cleaned."""
         with self._lock:
             self._zalo_skip_browser_cache = bool(skip)
+
+    def is_zalo_offline_block_when_locked(self) -> bool:
+        """Return whether Zalo network blocking when locked is enabled."""
+        with self._lock:
+            return self._zalo_offline_block_when_locked
+
+    def set_zalo_offline_block_when_locked(
+        self,
+        enabled: bool,
+        apply_immediately: bool = False,
+        elevate_if_needed: bool = True,
+    ) -> tuple[bool, str]:
+        """Configure whether Zalo network access is blocked via Windows Firewall while LOCKED.
+
+        Args:
+            enabled: True to block Zalo network when locked, False to allow normal access.
+            apply_immediately: If True, immediately apply or remove the firewall rule based on
+                               current Zalo lock status.
+            elevate_if_needed: Whether to request UAC elevation if not running as Admin.
+
+        Returns:
+            tuple[success, message]
+        """
+        with self._lock:
+            self._zalo_offline_block_when_locked = bool(enabled)
+
+        if not apply_immediately:
+            return True, "Đã lưu cấu hình chặn mạng Zalo."
+
+        if enabled:
+            try:
+                zalo_job = self.inspect_job_status("job_zalo_default")
+                is_locked = zalo_job.status == JobLockStatus.LOCKED
+            except Exception:
+                existing = self.get_job("job_zalo_default")
+                is_locked = existing is not None and existing.status == JobLockStatus.LOCKED
+
+            if is_locked:
+                return block_zalo_network(elevate_if_needed=elevate_if_needed)
+            return True, "Đã bật tùy chọn chặn mạng Zalo (sẽ tự động kích hoạt khi Khóa Zalo)."
+
+        return unblock_zalo_network(elevate_if_needed=elevate_if_needed)
 
     def _resolve_storage_adapter(self) -> StorageAdapter | None:
         if self.storage_adapter is not None:
@@ -735,6 +779,7 @@ class MultiVaultService:
         progress_cb: ProgressCallback | None = None,
         cancel_event: threading.Event | None = None,
         allow_delta_on_partial: bool = False,
+        allow_elevation: bool = True,
     ) -> tuple[bool, str]:
         """Lock a single job: enforce overwrite guard -> close processes -> pack/encrypt -> sync."""
         job = self.get_job(job_id)
@@ -776,6 +821,9 @@ class MultiVaultService:
                 )
                 if self._is_zalo_job(job):
                     disable_anti_sync_shield()
+                    if self._zalo_offline_block_when_locked:
+                        with contextlib.suppress(Exception):
+                            block_zalo_network(elevate_if_needed=allow_elevation)
                 elif job.enable_anti_sync_shield:
                     enable_anti_sync_shield()
 
@@ -844,6 +892,14 @@ class MultiVaultService:
                 if not d_ok:
                     return False, d_msg
 
+                if self._is_zalo_job(job):
+                    disable_anti_sync_shield()
+                    if self._zalo_offline_block_when_locked:
+                        with contextlib.suppress(Exception):
+                            block_zalo_network(elevate_if_needed=allow_elevation)
+                elif job.enable_anti_sync_shield:
+                    enable_anti_sync_shield()
+
                 nas_suffix = ""
                 if should_sync_nas:
                     nas_ok, nas_msg = self._sync_vault_to_nas(delta_vault_path, f"{job.name} (Delta)")
@@ -903,6 +959,9 @@ class MultiVaultService:
                 )
             if self._is_zalo_job(job):
                 disable_anti_sync_shield()
+                if self._zalo_offline_block_when_locked:
+                    with contextlib.suppress(Exception):
+                        block_zalo_network(elevate_if_needed=allow_elevation)
             elif job.enable_anti_sync_shield:
                 enable_anti_sync_shield()
 
@@ -946,6 +1005,9 @@ class MultiVaultService:
 
         if self._is_zalo_job(job):
             disable_anti_sync_shield()
+            if self._zalo_offline_block_when_locked:
+                with contextlib.suppress(Exception):
+                    block_zalo_network(elevate_if_needed=allow_elevation)
         elif job.enable_anti_sync_shield:
             enable_anti_sync_shield()
 
@@ -1018,6 +1080,9 @@ class MultiVaultService:
                 return False, nas_pull_error
             if job.enable_anti_sync_shield or self._is_zalo_job(job):
                 disable_anti_sync_shield()
+            if self._is_zalo_job(job):
+                with contextlib.suppress(Exception):
+                    unblock_zalo_network(elevate_if_needed=True)
             if relaunch_app and self._is_zalo_job(job) and job.associated_processes:
                 for proc in job.associated_processes:
                     if "zalo" in proc.lower():
@@ -1070,6 +1135,9 @@ class MultiVaultService:
 
         if job.enable_anti_sync_shield or self._is_zalo_job(job):
             disable_anti_sync_shield()
+        if self._is_zalo_job(job):
+            with contextlib.suppress(Exception):
+                unblock_zalo_network(elevate_if_needed=True)
 
         if relaunch_app and self._is_zalo_job(job) and job.associated_processes:
             for proc in job.associated_processes:
@@ -1211,6 +1279,7 @@ class MultiVaultService:
         sync_to_nas: bool = False,
         progress_cb: ProgressCallback | None = None,
         cancel_event: threading.Event | None = None,
+        allow_elevation: bool = True,
     ) -> MultiVaultJobReport:
         """Emergency Action: Lock ALL configured jobs (Zalo + All Data Protect jobs)."""
         terminate_zalo_processes()
@@ -1268,6 +1337,9 @@ class MultiVaultService:
                         only_files=(),
                         exclude_patterns=excl_pats,
                     )
+                if self._is_zalo_job(job) and self._zalo_offline_block_when_locked:
+                    with contextlib.suppress(Exception):
+                        block_zalo_network(elevate_if_needed=allow_elevation)
                 results[job.job_id] = True
                 continue
 
@@ -1277,6 +1349,7 @@ class MultiVaultService:
                 progress_cb=per_job_progress,
                 cancel_event=cancel_event,
                 allow_delta_on_partial=True,
+                allow_elevation=allow_elevation,
             )
             results[job.job_id] = ok
             if ok:

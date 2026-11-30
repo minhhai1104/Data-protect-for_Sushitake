@@ -25,6 +25,7 @@ from typing import Any
 
 import customtkinter as ctk
 
+from src import __version__
 from src.adapters.persistence.catalog_repo import SqliteCatalogRepository
 from src.adapters.persistence.sqlite_db import SqliteDatabase
 from src.adapters.security.app_auth_guard import AppAuthGuard
@@ -326,6 +327,9 @@ class MainWindow(ctk.CTk):
         self._minimize_to_tray = self.catalog_repo.get_setting("minimize_to_tray", "1") == "1"
         self._toast_enabled = self.catalog_repo.get_setting("windows_toast_enabled", "1") == "1"
         self._storage_mode_pref = self.catalog_repo.get_setting("storage_mode_pref", "local") or "local"
+        self._zalo_offline_block = (
+            self.catalog_repo.get_setting("zalo_offline_block_when_locked", "0") == "1"
+        )
 
         auto_lock_pref = self.catalog_repo.get_setting("auto_lock_on_minimize")
         if auto_lock_pref is not None:
@@ -602,6 +606,7 @@ class MainWindow(ctk.CTk):
             on_toggle_auto_lock_minimize=self._handle_toggle_auto_lock_minimize,
             on_toggle_toast=self._handle_toggle_toast,
             on_toggle_tailscale_wipe=self._handle_toggle_tailscale_wipe,
+            on_toggle_zalo_offline_block=self._handle_toggle_zalo_offline_block,
             on_change_theme=self._handle_change_theme,
             on_save_zalo_config=self._handle_save_zalo_config,
             on_vacuum_db=self._handle_vacuum_async,
@@ -1006,6 +1011,8 @@ class MainWindow(ctk.CTk):
             self.append_log(f"[Cloud Relay] {res.message}")
             if res.ok and isinstance(res.payload, tuple) and len(res.payload) == 2:
                 self._handle_fetch_fleet(res.payload[0], res.payload[1])
+        elif res.task_name == "toggle_zalo_offline_block" and res.message:
+            self.append_log(f"[Cài Đặt] {res.message}")
 
     def _handle_multi_vault_report(self, event: MultiVaultJobReport) -> None:
         self.active_multi_vault_worker = None
@@ -1200,6 +1207,7 @@ class MainWindow(ctk.CTk):
         vault_file_path: str = "",
         recovery_key: str = "",
         target_override_dir: str | None = None,
+        allow_elevation: bool = True,
     ) -> None:
         if self.active_multi_vault_worker and self.active_multi_vault_worker.is_alive():
             self.append_log("[Cảnh báo] Đang có tác vụ bảo vệ khác chạy, vui lòng đợi hoặc bấm Hủy.")
@@ -1223,6 +1231,7 @@ class MainWindow(ctk.CTk):
             vault_file_path=vault_file_path,
             recovery_key=recovery_key,
             target_override_dir=target_override_dir,
+            allow_elevation=allow_elevation,
         )
         self.active_multi_vault_worker.start()
 
@@ -1275,7 +1284,13 @@ class MainWindow(ctk.CTk):
             )
             self._send_toast_async("DATA PROTECT", start_toast)
 
-        self.start_multi_vault_operation(action="PANIC_LOCK")
+        allow_elevation = not (
+            silent
+            or disguise_toast
+            or source == "remote_telegram"
+            or self.auth_guard.current_mode != AppAuthMode.AUTHENTICATED_REAL
+        )
+        self.start_multi_vault_operation(action="PANIC_LOCK", allow_elevation=allow_elevation)
 
     # ========================================================================
     # Auth Gate, Stealth Mode & Minimize Handling
@@ -1428,6 +1443,10 @@ class MainWindow(ctk.CTk):
             device_id=dev_id,
         )
         self.multi_vault_service.set_zalo_skip_browser_cache(self.zalo_config.skip_browser_cache)
+        if hasattr(self.multi_vault_service, "set_zalo_offline_block_when_locked"):
+            self.multi_vault_service.set_zalo_offline_block_when_locked(
+                self._zalo_offline_block, apply_immediately=False
+            )
 
     def _on_storage_mode_pref_changed(self, sync_nas: bool) -> None:
         self._storage_mode_pref = "nas" if sync_nas else "local"
@@ -1761,6 +1780,22 @@ class MainWindow(ctk.CTk):
             f"[Cài Đặt] Tự khóa trắng Zalo khi ngắt Tailscale: {'BẬT' if enabled else 'TẮT'}."
         )
 
+    def _handle_toggle_zalo_offline_block(self, enabled: bool) -> None:
+        self._zalo_offline_block = enabled
+        self.catalog_repo.set_setting("zalo_offline_block_when_locked", "1" if enabled else "0")
+        state_str = "BẬT" if enabled else "TẮT"
+        self.append_log(f"[Cài Đặt] Chặn mạng Zalo khi đang Khóa: {state_str}.")
+
+        def _do_toggle() -> tuple[bool, None, str]:
+            if hasattr(self.multi_vault_service, "set_zalo_offline_block_when_locked"):
+                ok, msg = self.multi_vault_service.set_zalo_offline_block_when_locked(
+                    enabled, apply_immediately=True, elevate_if_needed=True
+                )
+                return ok, None, msg
+            return True, None, ""
+
+        self._run_async_task("toggle_zalo_offline_block", _do_toggle)
+
     def _handle_change_theme(self, mode: str) -> None:
         self._saved_theme = mode
         self.catalog_repo.set_setting("ui_theme", mode)
@@ -1793,7 +1828,7 @@ class MainWindow(ctk.CTk):
         self.append_log("[OTA] Đang kiểm tra bản cập nhật mới từ GitHub Releases...")
 
         def _worker() -> None:
-            res = check_for_updates(current_version="3.1.0")
+            res = check_for_updates(current_version=__version__)
 
             def _apply() -> None:
                 self.settings_view.show_ota_check_result(res)
@@ -1805,7 +1840,7 @@ class MainWindow(ctk.CTk):
                         f"({res.release_info.installer_filename})"
                     )
                 else:
-                    self.append_log("[OTA] Ứng dụng đang ở phiên bản mới nhất (v3.1.0).")
+                    self.append_log(f"[OTA] Ứng dụng đang ở phiên bản mới nhất (v{__version__}).")
 
             self.after(0, _apply)
 
@@ -1852,7 +1887,7 @@ class MainWindow(ctk.CTk):
             self._notify_remote_update_status(text)
 
         def _worker() -> None:
-            res = check_for_updates(current_version="3.1.0")
+            res = check_for_updates(current_version=__version__)
             if not res.update_available or not res.release_info:
                 msg = f"ℹ️ <b>[{dev_name}]</b> Thiết bị đã ở phiên bản mới nhất ({res.current_version}) hoặc không có bản cập nhật."
                 self.after(0, lambda: _notify(msg))
@@ -1924,6 +1959,7 @@ class MainWindow(ctk.CTk):
             auto_lock_on_minimize=self.auth_guard.config.auto_lock_on_minimize,
             windows_toast_enabled=self._toast_enabled,
             zalo_config=self.zalo_config,
+            zalo_offline_block_when_locked=self._zalo_offline_block,
         )
 
     # ========================================================================
