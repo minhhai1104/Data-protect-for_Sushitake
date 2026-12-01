@@ -790,7 +790,7 @@ class ConnectionsView(ctk.CTkFrame):
             border_width=1,
             border_color=THEME_BORDER_SUBTLE,
             text_color=THEME_INK_PRIMARY,
-            command=self._handle_paste_pairing_code,
+            command=self._handle_quick_one_touch_pair,
         )
         self.paste_pair_btn.grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
@@ -817,9 +817,14 @@ class ConnectionsView(ctk.CTkFrame):
             text_color=THEME_INK_MUTED,
             anchor="w",
             justify="left",
-            wraplength=415,
+            wraplength=330,
         )
         self.left_status_lbl.pack(fill="x", padx=16, pady=(0, 12))
+        left_card.bind(
+            "<Configure>",
+            lambda e: self.left_status_lbl.configure(wraplength=max(250, e.width - 36)),
+            add="+",
+        )
 
         # ====================================================================
         # RIGHT COLUMN: Cấu Hình Điều Khiển Từ Xa (Zero-Scroll Spacious Layout)
@@ -1163,9 +1168,14 @@ class ConnectionsView(ctk.CTkFrame):
             text_color=THEME_INK_MUTED,
             anchor="w",
             justify="left",
-            wraplength=415,
+            wraplength=330,
         )
         self.right_status_lbl.pack(fill="x", pady=(6, 0))
+        right_card.bind(
+            "<Configure>",
+            lambda e: self.right_status_lbl.configure(wraplength=max(250, e.width - 36)),
+            add="+",
+        )
 
         self._update_relay_disclosure()
 
@@ -1328,7 +1338,9 @@ class ConnectionsView(ctk.CTkFrame):
             sec = self.tele_secret_entry.get().strip()
             dev_name = self.tele_device_entry.get().strip() or get_default_device_name()
             if url and sec:
-                if self.on_probe_relay:
+                if not bool(self.tele_enabled_var.get()) and self.on_fetch_fleet:
+                    self.on_fetch_fleet(url, sec)
+                elif self.on_probe_relay:
                     self.on_probe_relay(url, sec, dev_name)
                 elif self.on_fetch_fleet:
                     self.on_fetch_fleet(url, sec)
@@ -1362,11 +1374,30 @@ class ConnectionsView(ctk.CTkFrame):
             )
             return
         self.left_status_lbl.configure(text="Đang tải danh sách thiết bị...", text_color=COLOR_INFO)
-        if self.on_probe_relay:
+        if not bool(self.tele_enabled_var.get()) and self.on_fetch_fleet:
+            self.on_fetch_fleet(url, sec)
+        elif self.on_probe_relay:
             dev_name = self.tele_device_entry.get().strip() or get_default_device_name()
             self.on_probe_relay(url, sec, dev_name)
         elif self.on_fetch_fleet:
             self.on_fetch_fleet(url, sec)
+
+    def mark_local_device_disconnected(
+        self,
+        removed_device_id: str,
+        status_msg: str,
+        is_warning: bool = False,
+    ) -> None:
+        """Disconnect local device state on UI and purge it from displayed fleet list."""
+        self.tele_enabled_var.set(False)
+        self._update_relay_badge()
+        self._fleet_devices = [
+            d for d in self._fleet_devices if d.device_id != removed_device_id
+        ]
+        self._render_fleet_devices(self._fleet_devices)
+        color = COLOR_WARNING if is_warning else COLOR_SUCCESS
+        self.left_status_lbl.configure(text=status_msg, text_color=color)
+        self.right_status_lbl.configure(text=status_msg, text_color=color)
 
     def update_fleet_devices(self, devices: list[FleetDeviceInfo], error_msg: str = "") -> None:
         self._fleet_devices = list(devices)
@@ -1447,7 +1478,7 @@ class ConnectionsView(ctk.CTkFrame):
                 corner_radius=RADII.SM,
                 border_width=1,
                 border_color=THEME_BORDER_SUBTLE,
-                height=44,
+                height=56,
             )
             row.pack(fill="x", padx=4, pady=3)
             row.pack_propagate(False)
@@ -1457,7 +1488,7 @@ class ConnectionsView(ctk.CTkFrame):
             dot.pack(side="left", padx=(10, 8))
 
             info = ctk.CTkFrame(row, fg_color="transparent")
-            info.pack(side="left", fill="both", expand=True, pady=4)
+            info.pack(side="left", fill="both", expand=True, pady=(5, 5))
 
             is_self = bool(self._current_device_id and dev.device_id == self._current_device_id)
             title_txt = f"{dev.device_name} (Máy này)" if is_self else dev.device_name

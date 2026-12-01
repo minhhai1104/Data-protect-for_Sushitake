@@ -78,6 +78,16 @@ class RelayHealthResult:
     message: str = ""
 
 
+@dataclass(frozen=True)
+class FleetRemoveResult:
+    """Detailed outcome of removing a device from Cloud Relay (`POST /api/devices/remove`)."""
+
+    ok: bool
+    status_code: int = 0
+    kv_quota_exceeded: bool = False
+    message: str = ""
+
+
 def get_default_device_name() -> str:
     """Return neutral OS computer hostname as initial default name (never hardcoded locations)."""
     for env_key in ("COMPUTERNAME", "HOSTNAME"):
@@ -349,6 +359,7 @@ def probe_relay_health(
     cleanup_device_ids: Sequence[str] = (),
     timeout: float = 8.0,
     session: requests.Session | None = None,
+    rejoin: bool = False,
 ) -> RelayHealthResult:
     """Check Worker `/health` version, optionally register heartbeat & return live fleet list."""
     base_url = (relay_url or "").strip().rstrip("/")
@@ -399,6 +410,7 @@ def probe_relay_health(
                 remove_fleet_device(base_url, secret, cleaned_old, timeout=timeout, session=http)
 
         # 3. Optional immediate heartbeat registration so this PC appears in /api/devices right away
+        hb_quota_exceeded = False
         if register_device_id and register_device_name:
             hb_resp = http.post(
                 f"{base_url}/api/heartbeat",
@@ -406,6 +418,8 @@ def probe_relay_health(
                 json={
                     "device_id": register_device_id.strip(),
                     "device_name": register_device_name.strip(),
+                    "app_version": __version__,
+                    "rejoin": bool(rejoin),
                 },
                 timeout=timeout,
             )
@@ -418,6 +432,8 @@ def probe_relay_health(
                     telegram_configured=tele_configured,
                     message=format_friendly_relay_error(hb_resp.status_code, base_url),
                 )
+            if hb_resp.status_code in (429, 500):
+                hb_quota_exceeded = True
 
         # 4. Authenticated /api/devices check
         dev_resp = http.get(
@@ -454,7 +470,21 @@ def probe_relay_health(
                 )
             )
 
-        ver_txt = f"v{version}" if version else "v3.0"
+        if hb_quota_exceeded:
+            return RelayHealthResult(
+                ok=False,
+                version=version or "3.0.0",
+                legacy_worker=False,
+                auth_ok=True,
+                telegram_configured=tele_configured,
+                devices=tuple(fleet),
+                message=(
+                    f"⚠️ Đọc danh sách OK nhưng Worker (v{version or '3.0.0'}) đã chạm trần "
+                    "1.000 lượt ghi KV/ngày (HTTP 500). Hãy cập nhật cloudflare_worker.js v3.1.3 lên Cloudflare!"
+                ),
+            )
+
+        ver_txt = f"v{version}" if version else f"v{__version__}"
         if tele_configured:
             msg = f"✓ Đã kết nối Cloud Relay {ver_txt} ({len(fleet)} thiết bị)."
         else:
@@ -464,7 +494,7 @@ def probe_relay_health(
             )
         return RelayHealthResult(
             ok=True,
-            version=version or "3.0.0",
+            version=version or __version__,
             legacy_worker=False,
             auth_ok=True,
             telegram_configured=tele_configured,
@@ -593,19 +623,24 @@ def fetch_fleet_devices(
                 http.close()
 
 
-def remove_fleet_device(
+def remove_fleet_device_detailed(
     relay_url: str,
     relay_secret: str,
     device_id: str,
     timeout: float = 8.0,
     session: requests.Session | None = None,
-) -> bool:
-    """Remove a decommissioned device from Worker registry (`POST /api/devices/remove`)."""
+) -> FleetRemoveResult:
+    """Remove a decommissioned device from Worker registry with detailed status (`POST /api/devices/remove`)."""
     base_url = (relay_url or "").strip().rstrip("/")
     secret = (relay_secret or "").strip()
     dev_id = (device_id or "").strip()
     if not base_url or not secret or not dev_id:
-        return False
+        return FleetRemoveResult(
+            ok=False,
+            status_code=0,
+            kv_quota_exceeded=False,
+            message="Thiếu Cloud Relay URL, Relay Secret hoặc mã thiết bị.",
+        )
 
     own_session = session is None
     http = session or create_relay_session(secret)
@@ -616,18 +651,78 @@ def remove_fleet_device(
             json={"device_id": dev_id},
             timeout=timeout,
         )
-        if resp.status_code == 200:
-            data: dict[str, Any] = resp.json()
-            return bool(data.get("ok"))
+        data: dict[str, Any] = {}
+        with contextlib.suppress(Exception):
+            parsed = resp.json()
+            if isinstance(parsed, dict):
+                data = parsed
+
+        if resp.status_code == 200 and data.get("ok"):
+            degraded = bool(data.get("kv_quota_degraded", False))
+            msg = f"Đã xóa thiết bị '{dev_id}' khỏi Cloud Relay."
+            if degraded:
+                msg += " (Đã gỡ trên bộ nhớ đệm; KV Free sẽ đồng bộ vĩnh viễn sau 07:00 sáng)."
+            return FleetRemoveResult(
+                ok=True,
+                status_code=200,
+                kv_quota_exceeded=degraded,
+                message=msg,
+            )
+
         logger.warning("Failed removing device '%s': HTTP %d", dev_id, resp.status_code)
-        return False
+        if resp.status_code in (429, 500):
+            return FleetRemoveResult(
+                ok=False,
+                status_code=resp.status_code,
+                kv_quota_exceeded=True,
+                message=(
+                    "Cloudflare Worker đang chạm giới hạn 1.000 lượt ghi KV/ngày (HTTP 500). "
+                    "Hãy cập nhật serverless/cloudflare_worker.js (v3.1.3) lên Cloudflare hoặc thử lại sau 07:00 sáng."
+                ),
+            )
+        if resp.status_code in (401, 403, 404, 503):
+            return FleetRemoveResult(
+                ok=False,
+                status_code=resp.status_code,
+                kv_quota_exceeded=False,
+                message=format_friendly_relay_error(resp.status_code, base_url),
+            )
+        raw_err = str(data.get("error") or "").strip()
+        return FleetRemoveResult(
+            ok=False,
+            status_code=resp.status_code,
+            kv_quota_exceeded=False,
+            message=raw_err or f"Không thể xóa thiết bị '{dev_id}' (HTTP {resp.status_code}).",
+        )
     except Exception as exc:
         logger.warning("Error removing fleet device '%s': %s", dev_id, exc)
-        return False
+        return FleetRemoveResult(
+            ok=False,
+            status_code=0,
+            kv_quota_exceeded=False,
+            message=format_friendly_relay_error(exc, base_url),
+        )
     finally:
         if own_session:
             with contextlib.suppress(Exception):
                 http.close()
+
+
+def remove_fleet_device(
+    relay_url: str,
+    relay_secret: str,
+    device_id: str,
+    timeout: float = 8.0,
+    session: requests.Session | None = None,
+) -> bool:
+    """Remove a decommissioned device from Worker registry (`POST /api/devices/remove`)."""
+    return remove_fleet_device_detailed(
+        relay_url=relay_url,
+        relay_secret=relay_secret,
+        device_id=device_id,
+        timeout=timeout,
+        session=session,
+    ).ok
 
 
 def _setup_cloud_relay_file_logger() -> None:
@@ -670,10 +765,12 @@ class CloudRelayListener(threading.Thread):
         allowed_chat_id: str = "",
         on_panic_lock: Callable[[], None] | None = None,
         on_ota_update: Callable[[], None] | None = None,
+        on_device_revoked: Callable[[], None] | None = None,
         notifier: SystemNotifier | None = None,
         poll_interval: float = 3.0,
-        heartbeat_interval: float = 30.0,
+        heartbeat_interval: float = 60.0,
         silent_remote_notify: bool = False,
+        rejoin_on_start: bool = False,
     ) -> None:
         super().__init__(name="CloudRelayListener", daemon=True)
         self.relay_url = relay_url.strip().rstrip("/")
@@ -684,11 +781,14 @@ class CloudRelayListener(threading.Thread):
         self.allowed_chat_id = str(allowed_chat_id).strip()
         self.on_panic_lock = on_panic_lock
         self.on_ota_update = on_ota_update
+        self.on_device_revoked = on_device_revoked
         self.notifier = notifier or SystemNotifier()
         self.poll_interval = poll_interval
         self.heartbeat_interval = heartbeat_interval
         self.silent_remote_notify = silent_remote_notify
+        self.rejoin_on_start = rejoin_on_start
         self._stop_event = threading.Event()
+        self._revoked_notified = False
         self._session = self._create_session()
         self.last_heartbeat_time = 0.0
 
@@ -699,22 +799,42 @@ class CloudRelayListener(threading.Thread):
     def _auth_headers(self) -> dict[str, str]:
         return _build_auth_headers(self.relay_secret)
 
+    def _trigger_revoked_shutdown(self) -> None:
+        """Stop listener and notify callback when Worker reports this device was removed (`REVOKED`)."""
+        logger.warning(
+            "[CloudRelay] Device '%s' (%s) was revoked from fleet; stopping CloudRelayListener.",
+            self.device_name,
+            self.device_id,
+        )
+        self._stop_event.set()
+        if not self._revoked_notified:
+            self._revoked_notified = True
+            if self.on_device_revoked is not None:
+                try:
+                    self.on_device_revoked()
+                except Exception as exc:
+                    logger.exception("Error executing on_device_revoked: %s", exc)
+
     def stop(self) -> None:
         """Signal the polling loop to stop."""
         self._stop_event.set()
         with contextlib.suppress(Exception):
             self._session.close()
 
-    def send_heartbeat(self) -> None:
-        """Report online status to Cloudflare Worker relay."""
+    def send_heartbeat(self, rejoin: bool = False) -> None:
+        """Report online status to Cloudflare Worker relay (with 5-min backoff on HTTP 5xx/429)."""
         if not self.relay_url:
             return
+        # Always advance last_heartbeat_time first to prevent 3-second retry storms on failure
+        self.last_heartbeat_time = time.time()
         url = f"{self.relay_url}/api/heartbeat"
-        payload = {
+        payload: dict[str, Any] = {
             "device_id": self.device_id,
             "device_name": self.device_name,
             "app_version": __version__,
         }
+        if rejoin:
+            payload["rejoin"] = True
         try:
             resp = self._session.post(
                 url,
@@ -724,10 +844,26 @@ class CloudRelayListener(threading.Thread):
             )
             if resp.status_code == 200:
                 self.last_heartbeat_time = time.time()
+                data: dict[str, Any] = {}
+                with contextlib.suppress(Exception):
+                    parsed = resp.json()
+                    if isinstance(parsed, dict):
+                        data = parsed
+                if data.get("revoked") is True or data.get("command") == "REVOKED":
+                    self._trigger_revoked_shutdown()
+                    return
                 logger.info(
                     "Heartbeat OK for '%s' (%s) -> status 200",
                     self.device_name,
                     self.device_id,
+                )
+            elif resp.status_code in (429, 500, 502, 503, 504):
+                # Back off for 5 minutes (240s + 60s heartbeat_interval) so we never hammer KV quota
+                self.last_heartbeat_time = time.time() + 240.0
+                logger.warning(
+                    "Heartbeat for '%s' returned HTTP %d (backing off 5 minutes)",
+                    self.device_name,
+                    resp.status_code,
                 )
             else:
                 logger.warning(
@@ -794,7 +930,9 @@ class CloudRelayListener(threading.Thread):
         )
 
         # Initial heartbeat on launch
-        self.send_heartbeat()
+        initial_rejoin = self.rejoin_on_start
+        self.rejoin_on_start = False
+        self.send_heartbeat(rejoin=initial_rejoin)
 
         while not self._stop_event.is_set():
             try:
@@ -802,6 +940,8 @@ class CloudRelayListener(threading.Thread):
                 now = time.time()
                 if now - self.last_heartbeat_time >= self.heartbeat_interval:
                     self.send_heartbeat()
+                    if self._stop_event.is_set():
+                        break
 
                 # 2. Poll for pending command (never pass secret in query params)
                 poll_url = f"{self.relay_url}/api/poll"
@@ -815,6 +955,9 @@ class CloudRelayListener(threading.Thread):
                 if resp.status_code == 200:
                     data: dict[str, Any] = resp.json()
                     cmd = data.get("command")
+                    if data.get("revoked") is True or cmd == "REVOKED":
+                        self._trigger_revoked_shutdown()
+                        break
                     if cmd == "LOCK":
                         logger.warning(
                             "[CloudRelay] Received LOCK command for device '%s' (%s)",

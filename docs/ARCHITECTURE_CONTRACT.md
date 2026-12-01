@@ -1,7 +1,7 @@
-# Hợp Đồng Kiến Trúc Hệ Thống (`ARCHITECTURE_CONTRACT.md` — v3.1.2)
+# Hợp Đồng Kiến Trúc Hệ Thống (`ARCHITECTURE_CONTRACT.md` — v3.1.3)
 
 Dự án: **DATA PROTECT (`Backup-data-to-NAS` — Multi-Folder Encrypted Vault, Selective NAS Sync, Dynamic Cloud Relay & GitHub OTA)**  
-Phiên bản Hợp đồng: `3.1.2`  
+Phiên bản Hợp đồng: `3.1.3`  
 Trạng thái: **LOCKED (Chuẩn mực bắt buộc cho `be-agent`, `fe-agent`, `tester-agent`, `qa-agent`, `devops-agent`)**
 
 ---
@@ -12,7 +12,7 @@ Hệ thống tách biệt tuyệt đối tầng lõi nghiệp vụ (`src/domain/
 
 ```text
 src/
-├── __init__.py                        # __version__ = "3.1.2" (Single Source of Truth cho toàn hệ thống)
+├── __init__.py                        # __version__ = "3.1.3" (Single Source of Truth cho toàn hệ thống)
 ├── domain/
 │   ├── enums.py                       # ProtocolType, JobLockStatus (incl. PARTIAL), AppAuthMode, UIState...
 │   ├── models.py                      # ProtectedVaultJob, AppSecurityConfig, MultiVaultJobReport, FleetDeviceInfo...
@@ -102,7 +102,7 @@ src/
 
 ---
 
-## 3. Hợp Đồng Cloud Relay Động v3.0 (`serverless/cloudflare_worker.js` ↔ Desktop)
+## 3. Hợp Đồng Cloud Relay Động v3.1.3 (`serverless/cloudflare_worker.js` ↔ Desktop)
 
 1. **Xác thực bắt buộc (Fail-Closed)**:
    - Desktop gửi `X-Relay-Secret` trong HTTP Header trên mọi endpoint (`/api/poll`, `/api/heartbeat`, `/api/report`, `/api/config`, `/api/devices`, `/api/devices/remove`). Tuyệt đối không đưa `secret` lên URL query string.
@@ -110,10 +110,11 @@ src/
 2. **Đồng bộ Bot Token & Chat ID Không Chạm (`POST /api/config`)**:
    - Body: `{ bot_token, allowed_chat_id, device_name }`.
    - Worker lưu vào `DATA_PROTECT_KV` key `cfg:telegram`, tự gọi `deleteWebhook` bot cũ (nếu đổi), gọi `setWebhook` kèm `secret_token` và `setMyCommands`, gửi thông báo xác nhận về Telegram.
-3. **Sổ Bộ Thiết Bị Động (`devices:registry`)**:
-   - `POST /api/heartbeat` tự động ghi danh `{ device_id, device_name, last_seen }` vào `devices:registry` (hỗ trợ `PC Việt Trì`, `PC Vĩnh Phúc`, `PC Bắc Ninh`... không giới hạn số lượng).
-   - `GET /api/poll?device_id=<id>`: chỉ lấy & xóa cờ `cmd:<device_id>` — **KHÔNG dùng key `cmd:all`**. Khi chọn `Khóa Tất Cả` trên Telegram, Worker lặp qua `devices:registry` ghi từng `cmd:<device_id>`.
-   - Telegram commands: `/khoa` (bàn phím động 2 cột kèm chấm `🟢`/`🔴`), `/status`, `/may` (xem & gỡ thiết bị), `/help`.
+3. **Sổ Bộ Thiết Bị Động Siêu Tiết Kiệm KV & Chống Zombie (`devices:registry` + `_revoked`)**:
+   - **KV-Frugal Presence**: Không ghi khóa rời `hb:<device_id>` vào `DATA_PROTECT_KV` (chỉ giữ trên `caches.default` + `memoryStore`); đồng bộ `last_seen` vào `devices:registry` tối đa mỗi 12 phút (`ONLINE_REGISTRY_THRESHOLD_MS = 18 phút`), giảm >98% lượt ghi KV để bảo vệ tuyệt đối hạn mức 1.000 writes/ngày của Cloudflare Free Tier, kèm `try/catch` chống văng HTTP 500.
+   - **Anti-Zombie Revocation**: Khi gỡ thiết bị qua `/may` (`confirm_del:<id>`) hoặc `POST /api/devices/remove`, Worker ghi dấu `_revoked[device_id]` trong `devices:registry`. Mọi nhịp `/api/heartbeat` hoặc `/api/poll` không kèm `rejoin: true` từ thiết bị đã bị gỡ sẽ nhận `{ ok: true, revoked: true, command: "REVOKED" }` để `CloudRelayListener` tự dừng kết nối cục bộ mà không tự ghi danh sống lại.
+   - `GET /api/poll?device_id=<id>`: chỉ lấy & xóa cờ `cmd:<device_id>` — **KHÔNG dùng key `cmd:all`**.
+   - Telegram commands: `/khoa`, `/update`, `/them`, `/status`, `/may`, `/help`.
 
 ---
 

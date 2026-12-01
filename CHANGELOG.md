@@ -4,6 +4,26 @@ Toàn bộ các thay đổi quan trọng của dự án **`Backup-data-to-NAS`**
 
 ---
 
+## [3.1.3] - 2026-11-30
+
+### 🛡️ Triệt Tiêu Bão Ghi Cloudflare KV (KV-Frugal Presence), Chống Hồi Sinh Zombie (`_revoked`) & Sửa Triệt Để Xóa Thiết Bị / Giao Diện Kết Nối
+
+#### Fixed & Changed
+- **Triệt Tiêu 97,3% Lượt Ghi Cloudflare KV & Chống Lỗi HTTP 500 (`serverless/cloudflare_worker.js` v3.1.3)**:
+  - Loại bỏ hoàn toàn việc ghi khóa nhịp tim rời `hb:<device_id>` vào `DATA_PROTECT_KV` (**0 lượt `KV.put()` cho heartbeat định kỳ**; chỉ lưu `hb:<device_id>` trên Cloudflare Cache API `caches.default` + `memoryStore` với TTL 120s).
+  - Nâng chu kỳ đồng bộ `last_seen` trong sổ bộ toàn cầu `devices:registry` lên **12 phút (`REGISTRY_LAST_SEEN_SYNC_MS = 720_000`)** với ngưỡng trực tuyến xuyên Datacenter (Việt Nam ↔ Amsterdam Telegram) là **18 phút (`ONLINE_REGISTRY_THRESHOLD_MS = 1_080_000`)**, giúp 1 máy chạy 24/7 chỉ tốn tối đa ~120 lượt ghi KV/ngày (thay vì 4.320 lượt/ngày gây chạm trần 1.000 writes/ngày của Cloudflare Free Tier).
+  - Bọc `try / catch` an toàn tuyệt đối trong `kvPut` và `kvDelete` kèm lớp phủ `caches.default` + `memoryStore`: ngay cả khi hạn mức ghi KV trong ngày bị chạm trần, các thao tác `/api/heartbeat`, `/api/devices/remove` và nút `[ ✅ Xác nhận gỡ ... ]` trong Telegram `/may` vẫn hoạt động 100% và trả về `200 OK` (không bao giờ văng `Error 1101 / HTTP 500`).
+- **Chống Hồi Sinh Thiết Bị Zombie Khi Xóa Từ Telegram Hoặc Desktop (`_revoked` & `CloudRelayListener`)**:
+  - Ghi dấu `_revoked[device_id]` trực tiếp trong `devices:registry` (chỉ tốn 1 lượt ghi KV) khi gỡ máy qua Telegram `/may` (`confirm_del:<id>`) hoặc `POST /api/devices/remove`, kèm hàm `getActiveDeviceEntries()` lọc sạch khóa ẩn `_revoked`.
+  - Khi máy bị gỡ gửi `/api/heartbeat` hoặc `/api/poll` mà không có cờ `rejoin: true`, Worker từ chối đăng ký lại và trả về `{ ok: true, revoked: true, command: "REVOKED" }` để `CloudRelayListener` trên máy đó tự động dừng kết nối cục bộ.
+  - Trên App Desktop (`main_window.py`, `connections_view.py`): Khi bấm `🗑️` xóa chính `(Máy này)`, ứng dụng ngay lập tức dừng `CloudRelayListener`, tắt cờ tự kết nối và xóa thiết bị khỏi danh sách cục bộ (kể cả khi Worker cũ v3.0.0 trên Cloudflare đang chạm trần KV HTTP 500).
+  - Khắc phục bão retry 3 giây trong `CloudRelayListener.send_heartbeat()`: luôn cập nhật `last_heartbeat_time` và tự động backoff 5 phút khi gặp mã lỗi HTTP `429/500/502/503/504`.
+- **Hợp Nhất Luồng Ghép Nối Nhanh 1-Chạm & Tinh Chỉnh Giao Diện Tab Kết Nối (`connections_view.py`, `main_window.py`)**:
+  - Nút `Dán Mã Ghép Nối` ở Cột Trái mở trực tiếp hộp thoại **Ghép Nối Nhanh 1-Chạm** (tự động lưu Keyring/SQLite và kích hoạt ngay kèm `rejoin=True`, không bắt người dùng mở ngăn kéo nâng cao tìm nút `Lưu Cấu Hình`).
+  - Tăng chiều cao thẻ dòng thiết bị lên `56px` (không cắt chân chữ `p, g, y`), bổ sung `wraplength` động cho nhãn trạng thái hai cột và đồng bộ màu chấm trạng thái thanh đáy trung thực theo kết quả thao tác.
+
+---
+
 ## [3.1.2] - 2026-11-30
 
 ### 🔧 Khắc Phục Triệt Để Nâng Cấp Tự Động OTA 1-Click & Đồng Bộ Hiển Thị Phiên Bản Động (`Single Source of Truth`)

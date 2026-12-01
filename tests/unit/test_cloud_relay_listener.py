@@ -8,6 +8,7 @@ import pytest
 from src.adapters.system.cloud_relay_listener import (
     CloudRelayListener,
     FleetDeviceInfo,
+    FleetRemoveResult,
     decode_pairing_code,
     encode_pairing_code,
     fetch_fleet_devices,
@@ -16,6 +17,7 @@ from src.adapters.system.cloud_relay_listener import (
     get_default_device_name,
     probe_relay_health,
     remove_fleet_device,
+    remove_fleet_device_detailed,
     send_relay_report_once,
     slugify_device_id,
     sync_config_to_worker,
@@ -466,3 +468,262 @@ def test_cloud_relay_listener_triggers_on_update_command():
     listener.stop()
     thread.join(timeout=2.0)
     assert not thread.is_alive()
+
+
+def test_cloud_relay_listener_heartbeat_http_500_backoff_and_revoked_auto_shutdown() -> None:
+    """Verify 5-minute backoff on HTTP 500 heartbeat and immediate shutdown on REVOKED signal."""
+    import time
+
+    revoked_calls: list[bool] = []
+    listener = CloudRelayListener(
+        relay_url="https://relay.workers.dev",
+        device_id="pc_test_backoff",
+        device_name="PC Backoff",
+        relay_secret="sec_test",
+        on_device_revoked=lambda: revoked_calls.append(True),
+        poll_interval=0.02,
+        heartbeat_interval=60.0,
+    )
+
+    # 1. HTTP 500 on heartbeat advances last_heartbeat_time by ~240s (eliminates 3s retry storm)
+    err_resp = MagicMock(status_code=500)
+    listener._session.post = MagicMock(return_value=err_resp)
+    t_before = time.time()
+    listener.send_heartbeat()
+    assert listener.last_heartbeat_time >= t_before + 200.0
+
+    # 2. REVOKED signal from heartbeat stops listener and invokes on_device_revoked once
+    revoked_resp = MagicMock(status_code=200)
+    revoked_resp.json.return_value = {"ok": True, "revoked": True, "command": "REVOKED"}
+    listener._session.post = MagicMock(return_value=revoked_resp)
+    listener.send_heartbeat()
+    assert listener._stop_event.is_set() is True
+    assert revoked_calls == [True]
+
+    # 3. REVOKED signal from /api/poll also stops listener and invokes on_device_revoked once
+    revoked_poll_calls: list[bool] = []
+    listener2 = CloudRelayListener(
+        relay_url="https://relay.workers.dev",
+        device_id="pc_test_revoked_poll",
+        device_name="PC Revoked Poll",
+        relay_secret="sec_test",
+        on_device_revoked=lambda: revoked_poll_calls.append(True),
+        poll_interval=0.01,
+        heartbeat_interval=60.0,
+    )
+    ok_hb = MagicMock(status_code=200)
+    ok_hb.json.return_value = {"ok": True}
+    poll_revoked = MagicMock(status_code=200)
+    poll_revoked.json.return_value = {"ok": True, "revoked": True, "command": "REVOKED"}
+    listener2._session.post = MagicMock(return_value=ok_hb)
+    listener2._session.get = MagicMock(return_value=poll_revoked)
+    listener2.run()
+    assert listener2._stop_event.is_set() is True
+    assert revoked_poll_calls == [True]
+
+
+def test_remove_fleet_device_detailed_handles_http_500_kv_quota_and_degraded_200() -> None:
+    """Verify remove_fleet_device_detailed surfaces KV quota errors and degraded 200 responses."""
+    session = MagicMock()
+
+    # Case 1: Old Worker returning HTTP 500 due to KV put() limit exceeded
+    resp_500 = MagicMock(status_code=500)
+    resp_500.json.side_effect = ValueError("No JSON")
+    session.post.return_value = resp_500
+
+    res_500 = remove_fleet_device_detailed(
+        "https://relay.workers.dev", "sec", "pc_39a5638af3", session=session
+    )
+    assert isinstance(res_500, FleetRemoveResult)
+    assert res_500.ok is False
+    assert res_500.status_code == 500
+    assert res_500.kv_quota_exceeded is True
+    assert "1.000 lượt ghi KV/ngày" in res_500.message
+
+    # Case 2: v3.1.3 Worker returning HTTP 200 with kv_quota_degraded=True
+    resp_200_deg = MagicMock(status_code=200)
+    resp_200_deg.json.return_value = {
+        "ok": True,
+        "removed": "pc_39a5638af3",
+        "kv_quota_degraded": True,
+    }
+    session.post.return_value = resp_200_deg
+
+    res_deg = remove_fleet_device_detailed(
+        "https://relay.workers.dev", "sec", "pc_39a5638af3", session=session
+    )
+    assert res_deg.ok is True
+    assert res_deg.status_code == 200
+    assert res_deg.kv_quota_exceeded is True
+    assert "07:00 sáng" in res_deg.message
+
+
+def test_cloudflare_worker_v313_kv_savings_cross_colo_zombie_revoked_and_kv_quota_resilience() -> None:
+    """Execute serverless/cloudflare_worker.js in Node.js to verify v3.1.3 guarantees."""
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    if not shutil.which("node"):
+        pytest.skip("Node.js not installed")
+
+    worker_path = (Path(__file__).parents[2] / "serverless" / "cloudflare_worker.js").resolve()
+    worker_url = worker_path.as_uri()
+
+    node_script = f"""
+    import worker from {json.dumps(worker_url)};
+
+    const kvData = new Map();
+    const kvPutKeys = [];
+    let throwKvQuota = false;
+
+    const env = {{
+      RELAY_SECRET: 'test_sec_313',
+      TELEGRAM_BOT_TOKEN: '123:BOT',
+      ALLOWED_CHAT_ID: '5607031378',
+      DATA_PROTECT_KV: {{
+        async get(key) {{
+          return kvData.has(key) ? kvData.get(key) : null;
+        }},
+        async put(key, val) {{
+          if (throwKvQuota) {{
+            throw new Error('KV put() limit exceeded for the day.');
+          }}
+          kvPutKeys.push(key);
+          kvData.set(key, val);
+        }},
+        async delete(key) {{
+          if (throwKvQuota) {{
+            throw new Error('KV delete() limit exceeded for the day.');
+          }}
+          kvData.delete(key);
+        }},
+      }},
+    }};
+
+    const tgCalls = [];
+    globalThis.fetch = async (url, opts) => {{
+      const body = opts && opts.body ? JSON.parse(opts.body) : {{}};
+      tgCalls.push({{ url: String(url), body }});
+      return new Response(JSON.stringify({{ ok: true, result: {{}} }}), {{ status: 200 }});
+    }};
+
+    async function callWorker(path, method = 'GET', body = null, headers = {{}}) {{
+      const h = {{ 'X-Relay-Secret': 'test_sec_313', ...headers }};
+      const init = {{ method, headers: h }};
+      if (body !== null) {{
+        h['Content-Type'] = 'application/json';
+        init.body = JSON.stringify(body);
+      }}
+      const req = new Request('https://relay.example.workers.dev' + path, init);
+      const resp = await worker.fetch(req, env, {{}});
+      const txt = await resp.text();
+      let data = null;
+      try {{ data = JSON.parse(txt); }} catch {{ data = txt; }}
+      return {{ status: resp.status, data }};
+    }}
+
+    // 1. Multiple heartbeats within 12 min write devices:registry ONCE and ZERO hb:* KV keys
+    const hb1 = await callWorker('/api/heartbeat', 'POST', {{
+      device_id: 'pc_39a5638af3',
+      device_name: 'PC Việt Trì',
+      app_version: '3.1.3',
+    }});
+    const hb2 = await callWorker('/api/heartbeat', 'POST', {{
+      device_id: 'pc_39a5638af3',
+      device_name: 'PC Việt Trì',
+      app_version: '3.1.3',
+    }});
+    const hb3 = await callWorker('/api/heartbeat', 'POST', {{
+      device_id: 'pc_39a5638af3',
+      device_name: 'PC Việt Trì',
+      app_version: '3.1.3',
+    }});
+
+    const hbKvWrites = kvPutKeys.filter((k) => k.startsWith('hb:'));
+    const regWritesAfter3Hb = kvPutKeys.filter((k) => k === 'devices:registry').length;
+
+    // 2. Cross-Colo online check: devices:registry last_seen (<18m) keeps device online
+    const list1 = await callWorker('/api/devices', 'GET');
+
+    // 3. Remove device via Telegram confirm_del callback -> blocks zombie heartbeat & poll
+    const cbReq = new Request('https://relay.example.workers.dev/webhook', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{
+        callback_query: {{
+          id: 'cb_1',
+          from: {{ id: 5607031378 }},
+          data: 'confirm_del:pc_39a5638af3',
+          message: {{ message_id: 99, chat: {{ id: 5607031378 }} }},
+        }},
+      }}),
+    }});
+    await worker.fetch(cbReq, env, {{}});
+
+    // Zombie heartbeat WITHOUT rejoin is rejected with revoked: true
+    const zombieHb = await callWorker('/api/heartbeat', 'POST', {{
+      device_id: 'pc_39a5638af3',
+      device_name: 'PC Việt Trì',
+    }});
+    const zombiePoll = await callWorker('/api/poll?device_id=pc_39a5638af3', 'GET');
+    const listAfterZombie = await callWorker('/api/devices', 'GET');
+
+    // Explicit rejoin: true clears _revoked and re-registers device
+    const rejoinHb = await callWorker('/api/heartbeat', 'POST', {{
+      device_id: 'pc_39a5638af3',
+      device_name: 'PC Việt Trì',
+      rejoin: true,
+    }});
+    const listAfterRejoin = await callWorker('/api/devices', 'GET');
+
+    // 4. Exhaust KV daily write limit -> heartbeat, /api/devices/remove, and Telegram confirm_del NEVER throw 500
+    throwKvQuota = true;
+    const hbQuota = await callWorker('/api/heartbeat', 'POST', {{
+      device_id: 'pc_39a5638af3',
+      device_name: 'PC Việt Trì',
+    }});
+    const remQuota = await callWorker('/api/devices/remove', 'POST', {{
+      device_id: 'pc_39a5638af3',
+    }});
+    const listAfterQuotaRem = await callWorker('/api/devices', 'GET');
+
+    process.stdout.write(JSON.stringify({{
+      hb1Ok: hb1.status === 200 && hb1.data.ok === true,
+      hbKvWritesCount: hbKvWrites.length,
+      regWritesAfter3Hb,
+      onlineInList1: list1.data.devices.length === 1 && list1.data.devices[0].online === true,
+      zombieHbRevoked: zombieHb.status === 200 && zombieHb.data.revoked === true,
+      zombiePollRevoked: zombiePoll.status === 200 && zombiePoll.data.revoked === true,
+      listAfterZombieCount: listAfterZombie.data.devices.length,
+      rejoinOk: rejoinHb.status === 200 && !rejoinHb.data.revoked,
+      listAfterRejoinCount: listAfterRejoin.data.devices.length,
+      hbQuotaStatus: hbQuota.status,
+      remQuotaStatus: remQuota.status,
+      remQuotaDegraded: Boolean(remQuota.data.kv_quota_degraded),
+      listAfterQuotaRemCount: listAfterQuotaRem.data.devices.length,
+    }}));
+    """
+
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", node_script],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    out = json.loads(proc.stdout.strip())
+    assert out["hb1Ok"] is True
+    assert out["hbKvWritesCount"] == 0
+    assert out["regWritesAfter3Hb"] == 1
+    assert out["onlineInList1"] is True
+    assert out["zombieHbRevoked"] is True
+    assert out["zombiePollRevoked"] is True
+    assert out["listAfterZombieCount"] == 0
+    assert out["rejoinOk"] is True
+    assert out["listAfterRejoinCount"] == 1
+    assert out["hbQuotaStatus"] == 200
+    assert out["remQuotaStatus"] == 200
+    assert out["remQuotaDegraded"] is True
+    assert out["listAfterQuotaRemCount"] == 0
+

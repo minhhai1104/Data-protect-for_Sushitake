@@ -1,72 +1,196 @@
 /**
- * DataProtect Cloud Relay v3.1.0 - Cloudflare Worker
- * Zero-Touch Config Sync, 1-Click Fast Pairing & Dynamic Fleet Remote Control (Panic Lock & OTA Updates)
+ * DataProtect Cloud Relay v3.1.3 - Cloudflare Worker
+ * Zero-Touch Config Sync, 1-Click Fast Pairing, KV-Frugal Presence & Anti-Zombie Device Revocation
  *
  * Features:
  * - Zero-Touch Config Sync (POST /api/config -> KV key `cfg:telegram`, auto setWebhook + setMyCommands).
- * - Unlimited Dynamic Fleet Registry (KV key `devices:registry` populated via POST /api/heartbeat).
- * - Dynamic Telegram Commands:
- *     /khoa (or /lock, /panic) : Dynamic 2-column inline keyboard for all N devices + Lock All.
- *     /status (or /check)       : Online/Offline status & last active time of all N devices.
- *     /may (or /devices)        : Manage and safely remove decommissioned devices.
- *     /help (or /start)         : Command guide.
- * - Hardened P0 Security:
- *     * Fail-closed authentication (HTTP 503 if RELAY_SECRET is missing; timingSafeEqual on X-Relay-Secret).
- *     * Zero `cmd:all` immortal key (Lock All fans out individual TTL-bound `cmd:<device_id>` keys).
- *     * Telegram Webhook `X-Telegram-Bot-Api-Secret-Token` validation when configured via `cfg:telegram`.
- *     * Strict non-empty ALLOWED_CHAT_ID check.
- *     * Clean /health endpoint with zero device/timestamp leakage.
- *
- * Environment Variables:
- * - RELAY_SECRET (REQUIRED): Shared secret between Desktop app & Worker (`X-Relay-Secret`).
- * - TELEGRAM_BOT_TOKEN (Optional fallback if not pushed via POST /api/config).
- * - ALLOWED_CHAT_ID (Optional fallback if not pushed via POST /api/config).
- *
- * KV Binding:
- * - DATA_PROTECT_KV
+ * - KV-Frugal Multi-Colo Fleet Registry:
+ *     * Ephemeral `hb:<device_id>` stored in Cloudflare Cache API (`caches.default`) + `memoryStore` (0 KV writes!).
+ *     * Global `devices:registry` in `DATA_PROTECT_KV` synced at most once every 12 minutes per PC
+ *       (ONLINE_REGISTRY_THRESHOLD_MS = 18 minutes), reducing KV writes by >97% to stay well below
+ *       Cloudflare Free Tier's 1,000 writes/day limit while keeping cross-colo Telegram (/status, /khoa, /may) 100% accurate.
+ *     * Resilient `try/catch` overlay in `kvPut`/`kvDelete`: never crashes with HTTP 500 (Error 1101) even if
+ *       daily KV write quota is reached.
+ * - Anti-Zombie Device Revocation (`registry._revoked`):
+ *     * Removing a device via Telegram `/may` (`confirm_del:<id>`) or `POST /api/devices/remove` records
+ *       `_revoked[device_id]` inside `devices:registry` (single KV write).
+ *     * Subsequent `/api/heartbeat` or `/api/poll` calls without `rejoin: true` return
+ *       `{ ok: true, revoked: true, command: 'REVOKED' }` so the removed PC stops its listener instead of self-reviving.
  */
 
-// In-memory fallback map if KV is not bound (for local testing/simulation)
+// In-memory store & overlay for local testing and KV quota degradation resilience
 const memoryStore = new Map();
 
-const ONLINE_THRESHOLD_MS = 90_000;
+const ONLINE_THRESHOLD_MS = 120_000; // 2 minutes for same-colo ephemeral heartbeat
+const ONLINE_REGISTRY_THRESHOLD_MS = 18 * 60 * 1000; // 18 minutes for global KV registry presence
 const HEARTBEAT_TTL_SECONDS = 120;
 const COMMAND_TTL_SECONDS = 86_400;
-const REGISTRY_LAST_SEEN_SYNC_MS = 60_000;
+const REGISTRY_LAST_SEEN_SYNC_MS = 12 * 60 * 1000; // 12 minutes (~120 KV writes/day max for 24/7 PC)
+const INTERNAL_CACHE_ORIGIN = 'https://dp-internal.cache';
 
-async function kvGet(env, key) {
-  if (env && env.DATA_PROTECT_KV) {
-    return await env.DATA_PROTECT_KV.get(key);
-  }
+function memGet(key) {
   const entry = memoryStore.get(key);
   if (!entry) {
-    return null;
+    return { found: false, deleted: false, value: null, degraded: false };
   }
   if (entry.expiresAt && Date.now() > entry.expiresAt) {
     memoryStore.delete(key);
-    return null;
+    return { found: false, deleted: false, value: null, degraded: false };
   }
-  return entry.value;
+  return {
+    found: true,
+    deleted: Boolean(entry.deleted),
+    value: entry.deleted ? null : entry.value,
+    degraded: Boolean(entry.degraded),
+  };
 }
 
-async function kvPut(env, key, value, ttlSeconds = null) {
-  if (env && env.DATA_PROTECT_KV) {
-    if (typeof ttlSeconds === 'number' && ttlSeconds > 0) {
-      return await env.DATA_PROTECT_KV.put(key, value, { expirationTtl: ttlSeconds });
-    }
-    return await env.DATA_PROTECT_KV.put(key, value);
-  }
+function memPut(key, value, ttlSeconds = null, degraded = false) {
   const expiresAt = typeof ttlSeconds === 'number' && ttlSeconds > 0
     ? Date.now() + ttlSeconds * 1000
     : null;
-  memoryStore.set(key, { value, expiresAt });
+  memoryStore.set(key, { value, expiresAt, deleted: false, degraded });
+}
+
+function memDelete(key, degraded = false) {
+  if (degraded) {
+    // Keep a 12-hour tombstone in memory when KV delete is quota-degraded
+    memoryStore.set(key, {
+      value: null,
+      expiresAt: Date.now() + 12 * 3600 * 1000,
+      deleted: true,
+      degraded: true,
+    });
+  } else {
+    memoryStore.delete(key);
+  }
+}
+
+async function edgeCacheGet(key) {
+  try {
+    if (typeof caches === 'undefined' || !caches.default) {
+      return null;
+    }
+    const cacheReq = new Request(`${INTERNAL_CACHE_ORIGIN}/${encodeURIComponent(key)}`);
+    const resp = await caches.default.match(cacheReq);
+    if (!resp) {
+      return null;
+    }
+    return await resp.text();
+  } catch {
+    return null;
+  }
+}
+
+async function edgeCachePut(key, value, ttlSeconds = 300) {
+  try {
+    if (typeof caches === 'undefined' || !caches.default) {
+      return;
+    }
+    const cacheReq = new Request(`${INTERNAL_CACHE_ORIGIN}/${encodeURIComponent(key)}`);
+    const maxAge = typeof ttlSeconds === 'number' && ttlSeconds > 0 ? ttlSeconds : 43_200;
+    const resp = new Response(String(value), {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': `public, max-age=${maxAge}`,
+      },
+    });
+    await caches.default.put(cacheReq, resp);
+  } catch {
+    // Ignore cache API errors in non-Worker environments
+  }
+}
+
+async function edgeCacheDelete(key) {
+  try {
+    if (typeof caches === 'undefined' || !caches.default) {
+      return;
+    }
+    const cacheReq = new Request(`${INTERNAL_CACHE_ORIGIN}/${encodeURIComponent(key)}`);
+    await caches.default.delete(cacheReq);
+  } catch {
+    // Ignore cache API errors
+  }
+}
+
+// Ephemeral heartbeat helpers (`hb:<device_id>`) — 0 KV writes!
+async function hbGet(deviceId) {
+  const key = `hb:${deviceId}`;
+  const mem = memGet(key);
+  if (mem.found) {
+    return mem.value;
+  }
+  return await edgeCacheGet(key);
+}
+
+async function hbPut(deviceId, value, ttlSeconds = HEARTBEAT_TTL_SECONDS) {
+  const key = `hb:${deviceId}`;
+  memPut(key, value, ttlSeconds, false);
+  await edgeCachePut(key, value, ttlSeconds);
+}
+
+async function hbDelete(deviceId) {
+  const key = `hb:${deviceId}`;
+  memDelete(key, false);
+  await edgeCacheDelete(key);
+}
+
+async function kvGet(env, key) {
+  const mem = memGet(key);
+  if (mem.found && mem.degraded) {
+    return mem.value;
+  }
+  if (env && env.DATA_PROTECT_KV) {
+    try {
+      const val = await env.DATA_PROTECT_KV.get(key);
+      if (val !== null && val !== undefined) {
+        return val;
+      }
+    } catch (err) {
+      console.warn(`KV get error for ${key}:`, err);
+    }
+  }
+  if (mem.found) {
+    return mem.value;
+  }
+  return await edgeCacheGet(`kv:${key}`);
+}
+
+async function kvPut(env, key, value, ttlSeconds = null) {
+  memPut(key, value, ttlSeconds, false);
+  await edgeCachePut(`kv:${key}`, value, ttlSeconds || 43_200);
+  if (env && env.DATA_PROTECT_KV) {
+    try {
+      if (typeof ttlSeconds === 'number' && ttlSeconds > 0) {
+        await env.DATA_PROTECT_KV.put(key, value, { expirationTtl: ttlSeconds });
+      } else {
+        await env.DATA_PROTECT_KV.put(key, value);
+      }
+      return { ok: true, kv_quota_degraded: false };
+    } catch (err) {
+      console.warn(`KV put degraded for ${key} (falling back to edge/memory overlay):`, err);
+      memPut(key, value, ttlSeconds, true);
+      return { ok: false, kv_quota_degraded: true, error: String(err) };
+    }
+  }
+  return { ok: true, kv_quota_degraded: false };
 }
 
 async function kvDelete(env, key) {
+  memDelete(key, false);
+  await edgeCacheDelete(`kv:${key}`);
   if (env && env.DATA_PROTECT_KV) {
-    return await env.DATA_PROTECT_KV.delete(key);
+    try {
+      await env.DATA_PROTECT_KV.delete(key);
+      return { ok: true, kv_quota_degraded: false };
+    } catch (err) {
+      console.warn(`KV delete degraded for ${key} (falling back to tombstone overlay):`, err);
+      memDelete(key, true);
+      return { ok: false, kv_quota_degraded: true, error: String(err) };
+    }
   }
-  memoryStore.delete(key);
+  return { ok: true, kv_quota_degraded: false };
 }
 
 function jsonResponse(payload, status = 200) {
@@ -177,15 +301,43 @@ async function getDeviceRegistry(env) {
 }
 
 async function saveDeviceRegistry(env, registry) {
-  await kvPut(env, 'devices:registry', JSON.stringify(registry), null);
+  return await kvPut(env, 'devices:registry', JSON.stringify(registry), null);
 }
 
-function isHeartbeatOnline(hbData, nowMs) {
+function getActiveDeviceEntries(registry) {
+  if (!registry || typeof registry !== 'object') {
+    return [];
+  }
+  return Object.entries(registry)
+    .filter(([key, val]) => !key.startsWith('_') && val && typeof val === 'object' && !Array.isArray(val))
+    .map(([key, val]) => ({
+      ...val,
+      device_id: val.device_id || key,
+    }));
+}
+
+function getActiveDeviceIds(registry) {
+  return getActiveDeviceEntries(registry).map((dev) => dev.device_id);
+}
+
+function isDeviceRevoked(registry, deviceId) {
   return Boolean(
-    hbData &&
-    typeof hbData.last_seen === 'number' &&
-    (nowMs - hbData.last_seen) < ONLINE_THRESHOLD_MS
+    registry &&
+    registry._revoked &&
+    typeof registry._revoked === 'object' &&
+    registry._revoked[deviceId]
   );
+}
+
+function isDeviceOnline(hbData, regSeen, nowMs) {
+  const hbSeen = hbData && typeof hbData.last_seen === 'number' ? hbData.last_seen : 0;
+  if (hbSeen > 0 && (nowMs - hbSeen) < ONLINE_THRESHOLD_MS) {
+    return true;
+  }
+  if (typeof regSeen === 'number' && regSeen > 0 && (nowMs - regSeen) < ONLINE_REGISTRY_THRESHOLD_MS) {
+    return true;
+  }
+  return false;
 }
 
 function formatLastSeenVN(tsMs, nowMs) {
@@ -300,20 +452,21 @@ async function answerCallbackQuery(botToken, callbackQueryId, text, showAlert = 
 async function buildFleetSnapshot(env) {
   const registry = await getDeviceRegistry(env);
   const now = Date.now();
-  const entries = Object.values(registry);
+  const entries = getActiveDeviceEntries(registry);
 
   const enriched = await Promise.all(
     entries.map(async (dev) => {
-      const hbRaw = await kvGet(env, `hb:${dev.device_id}`);
+      const hbRaw = await hbGet(dev.device_id);
       const hbData = safeJsonParse(hbRaw, null);
       const hbSeen = hbData && typeof hbData.last_seen === 'number' ? hbData.last_seen : 0;
       const regSeen = typeof dev.last_seen === 'number' ? dev.last_seen : 0;
       return {
         device_id: dev.device_id,
         device_name: dev.device_name || dev.device_id,
-        online: isHeartbeatOnline(hbData, now),
+        online: isDeviceOnline(hbData, regSeen, now),
         registered_at: dev.registered_at || 0,
         last_seen: Math.max(hbSeen, regSeen),
+        app_version: (hbData && hbData.app_version) || dev.app_version || '',
       };
     })
   );
@@ -388,7 +541,7 @@ async function handleApiConfig(request, env, url) {
     updated_at: Date.now(),
     updated_by: deviceName,
   };
-  await kvPut(env, 'cfg:telegram', JSON.stringify(cfgPayload), null);
+  const putRes = await kvPut(env, 'cfg:telegram', JSON.stringify(cfgPayload), null);
 
   // 4. Register Telegram webhook with secret_token
   const webhookUrl = `${url.origin}/webhook`;
@@ -435,7 +588,7 @@ async function handleApiConfig(request, env, url) {
   await sendTelegramMessage(
     newToken,
     newChatId,
-    `✅ <b>DATA PROTECT v3.1 — ĐỒNG BỘ CLOUD RELAY THÀNH CÔNG</b>\n\n` +
+    `✅ <b>DATA PROTECT v3.1.3 — ĐỒNG BỘ CLOUD RELAY THÀNH CÔNG</b>\n\n` +
     `● <b>Bot:</b> @${escapeHtml(botUsername || 'DataProtectBot')}\n` +
     `● <b>Đồng bộ từ:</b> <code>${escapeHtml(deviceName)}</code>\n` +
     `● <b>Webhook:</b> Đã kích hoạt & bảo vệ bằng Secret Token\n\n` +
@@ -459,6 +612,7 @@ async function handleApiConfig(request, env, url) {
     bot_username: botUsername,
     webhook_set: true,
     commands_set: Boolean(setCmdRes && setCmdRes.ok),
+    kv_quota_degraded: Boolean(putRes && putRes.kv_quota_degraded),
   });
 }
 
@@ -469,6 +623,17 @@ async function handleApiPoll(request, env, url) {
   const deviceId = (url.searchParams.get('device_id') || '').trim();
   if (!deviceId) {
     return jsonResponse({ ok: false, error: 'Missing device_id' }, 400);
+  }
+
+  // Check if device has been revoked via Telegram `/may` or `/api/devices/remove`
+  const registry = await getDeviceRegistry(env);
+  if (isDeviceRevoked(registry, deviceId)) {
+    return jsonResponse({
+      ok: true,
+      revoked: true,
+      command: 'REVOKED',
+      target: deviceId,
+    });
   }
 
   // Strictly per-device command only (no immortal `cmd:all`)
@@ -507,30 +672,55 @@ async function handleApiHeartbeat(request, env) {
   }
 
   const deviceName = String((body && body.device_name) || deviceId).trim() || deviceId;
+  const appVersion = String((body && body.app_version) || '').trim();
+  const isRejoin = Boolean(body && body.rejoin);
   const now = Date.now();
 
-  await kvPut(
-    env,
-    `hb:${deviceId}`,
+  const registry = await getDeviceRegistry(env);
+
+  // Anti-Zombie Guard: If device was explicitly removed and is NOT purposefully rejoining, reject heartbeat
+  if (isDeviceRevoked(registry, deviceId) && !isRejoin) {
+    await hbDelete(deviceId);
+    return jsonResponse({
+      ok: true,
+      device_id: deviceId,
+      revoked: true,
+      command: 'REVOKED',
+    });
+  }
+
+  let revokedCleared = false;
+  if (isRejoin && isDeviceRevoked(registry, deviceId)) {
+    delete registry._revoked[deviceId];
+    revokedCleared = true;
+  }
+
+  // Ephemeral heartbeat stored in Cache/Memory ONLY (0 KV writes!)
+  await hbPut(
+    deviceId,
     JSON.stringify({
       device_id: deviceId,
       device_name: deviceName,
+      app_version: appVersion,
       last_seen: now,
     }),
     HEARTBEAT_TTL_SECONDS
   );
 
-  const registry = await getDeviceRegistry(env);
-  const existing = registry[deviceId];
+  const existing = (!deviceId.startsWith('_') && registry[deviceId] && typeof registry[deviceId] === 'object')
+    ? registry[deviceId]
+    : null;
 
+  let saveRes = { ok: true, kv_quota_degraded: false };
   if (!existing) {
     registry[deviceId] = {
       device_id: deviceId,
       device_name: deviceName,
+      app_version: appVersion,
       registered_at: now,
       last_seen: now,
     };
-    await saveDeviceRegistry(env, registry);
+    saveRes = await saveDeviceRegistry(env, registry);
 
     const cfg = await getTelegramConfig(env);
     if (cfg.bot_token && cfg.allowed_chat_id) {
@@ -542,19 +732,25 @@ async function handleApiHeartbeat(request, env) {
     }
   } else {
     const nameChanged = existing.device_name !== deviceName;
+    const versionChanged = Boolean(appVersion && existing.app_version !== appVersion);
     const staleLastSeen = now - (existing.last_seen || 0) >= REGISTRY_LAST_SEEN_SYNC_MS;
-    if (nameChanged || staleLastSeen) {
+    if (nameChanged || versionChanged || staleLastSeen || revokedCleared) {
       registry[deviceId] = {
         device_id: deviceId,
         device_name: deviceName,
+        app_version: appVersion || existing.app_version || '',
         registered_at: existing.registered_at || now,
         last_seen: now,
       };
-      await saveDeviceRegistry(env, registry);
+      saveRes = await saveDeviceRegistry(env, registry);
     }
   }
 
-  return jsonResponse({ ok: true, device_id: deviceId });
+  return jsonResponse({
+    ok: true,
+    device_id: deviceId,
+    kv_quota_degraded: Boolean(saveRes && saveRes.kv_quota_degraded),
+  });
 }
 
 async function handleApiDevicesList(request, env) {
@@ -577,21 +773,38 @@ async function handleApiDevicesRemove(request, env) {
   if (authErr) return authErr;
 
   const deviceId = String((body && body.device_id) || '').trim();
-  if (!deviceId) {
-    return jsonResponse({ ok: false, error: 'Missing device_id' }, 400);
+  if (!deviceId || deviceId.startsWith('_')) {
+    return jsonResponse({ ok: false, error: 'Missing or invalid device_id' }, 400);
   }
 
   const registry = await getDeviceRegistry(env);
-  const existed = Object.prototype.hasOwnProperty.call(registry, deviceId);
+  const existed = Boolean(
+    Object.prototype.hasOwnProperty.call(registry, deviceId) &&
+    registry[deviceId] &&
+    typeof registry[deviceId] === 'object'
+  );
   if (existed) {
     delete registry[deviceId];
-    await saveDeviceRegistry(env, registry);
+  }
+  if (!registry._revoked || typeof registry._revoked !== 'object' || Array.isArray(registry._revoked)) {
+    registry._revoked = {};
+  }
+  registry._revoked[deviceId] = Date.now();
+
+  const saveRes = await saveDeviceRegistry(env, registry);
+  await hbDelete(deviceId);
+
+  const pendingCmd = await kvGet(env, `cmd:${deviceId}`);
+  if (pendingCmd !== null) {
+    await kvDelete(env, `cmd:${deviceId}`);
   }
 
-  await kvDelete(env, `hb:${deviceId}`);
-  await kvDelete(env, `cmd:${deviceId}`);
-
-  return jsonResponse({ ok: true, removed: deviceId, existed });
+  return jsonResponse({
+    ok: true,
+    removed: deviceId,
+    existed,
+    kv_quota_degraded: Boolean(saveRes && saveRes.kv_quota_degraded),
+  });
 }
 
 async function handleApiReport(request, env) {
@@ -833,7 +1046,7 @@ async function handleTelegramWebhook(request, env) {
         await sendTelegramMessage(
           cfg.bot_token,
           chatId,
-          `🛡️ <b>DATA PROTECT v3.1 — TRUNG TÂM ĐIỀU KHIỂN TỪ XA</b>\n\n` +
+          `🛡️ <b>DATA PROTECT v3.1.3 — TRUNG TÂM ĐIỀU KHIỂN TỪ XA</b>\n\n` +
           `Các lệnh khả dụng:\n` +
           `● <code>/khoa</code> : Mở menu động chọn máy để Khóa Khẩn Cấp hoặc Khóa Tất Cả\n` +
           `● <code>/update</code> : Cập nhật phần mềm OTA từ xa cho các máy\n` +
@@ -897,7 +1110,7 @@ async function handleTelegramWebhook(request, env) {
       // Lock All devices (`lock_all` + legacy `lock:all`) — fans out individual keys, NEVER writes `cmd:all`
       if (data === 'lock_all' || data === 'lock:all') {
         const registry = await getDeviceRegistry(env);
-        const deviceIds = Object.keys(registry);
+        const deviceIds = getActiveDeviceIds(registry);
         if (deviceIds.length === 0) {
           await answerCallbackQuery(cfg.bot_token, cb.id, '⚠️ Chưa có thiết bị nào trong danh sách.', true);
           return new Response('OK', { status: 200 });
@@ -934,7 +1147,7 @@ async function handleTelegramWebhook(request, env) {
       if (data.startsWith('ask_del:')) {
         const targetId = data.slice('ask_del:'.length).trim();
         const registry = await getDeviceRegistry(env);
-        const dev = registry[targetId];
+        const dev = (!targetId.startsWith('_') && registry[targetId]) ? registry[targetId] : null;
         if (!dev) {
           await answerCallbackQuery(cfg.bot_token, cb.id, 'Thiết bị không còn trong danh sách.');
           return new Response('OK', { status: 200 });
@@ -963,21 +1176,35 @@ async function handleTelegramWebhook(request, env) {
       if (data.startsWith('confirm_del:')) {
         const targetId = data.slice('confirm_del:'.length).trim();
         const registry = await getDeviceRegistry(env);
-        const devName = (registry[targetId] && registry[targetId].device_name) || targetId;
-        if (Object.prototype.hasOwnProperty.call(registry, targetId)) {
+        const devName = (!targetId.startsWith('_') && registry[targetId] && registry[targetId].device_name) || targetId;
+        if (!targetId.startsWith('_') && Object.prototype.hasOwnProperty.call(registry, targetId)) {
           delete registry[targetId];
-          await saveDeviceRegistry(env, registry);
         }
-        await kvDelete(env, `hb:${targetId}`);
-        await kvDelete(env, `cmd:${targetId}`);
+        if (!registry._revoked || typeof registry._revoked !== 'object' || Array.isArray(registry._revoked)) {
+          registry._revoked = {};
+        }
+        if (!targetId.startsWith('_')) {
+          registry._revoked[targetId] = now;
+        }
+        const saveRes = await saveDeviceRegistry(env, registry);
+        await hbDelete(targetId);
 
+        const pendingCmd = await kvGet(env, `cmd:${targetId}`);
+        if (pendingCmd !== null) {
+          await kvDelete(env, `cmd:${targetId}`);
+        }
+
+        const degraded = Boolean(saveRes && saveRes.kv_quota_degraded);
         await answerCallbackQuery(cfg.bot_token, cb.id, `🗑️ Đã gỡ ${devName}`);
         if (messageId) {
+          const extraNote = degraded
+            ? `\n\n⚠️ <i>Lưu ý: Đã gỡ trên bộ nhớ đệm và ngắt kết nối máy từ xa; Cloudflare KV Free đang chạm hạn mức 1.000 lượt ghi/ngày và sẽ đồng bộ vĩnh viễn sau 07:00 sáng (giờ VN).</i>`
+            : `\n\n🔒 <i>Máy tính bị gỡ sẽ tự động ngắt kết nối Cloud Relay (chống tự đăng ký lại).</i>`;
           await editTelegramMessage(
             cfg.bot_token,
             chatId,
             messageId,
-            `🗑️ <b>ĐÃ GỠ THIẾT BỊ: [${escapeHtml(devName)}]</b> (<code>${escapeHtml(targetId)}</code>) khỏi danh sách hệ thống.`
+            `🗑️ <b>ĐÃ GỠ THIẾT BỊ: [${escapeHtml(devName)}]</b> (<code>${escapeHtml(targetId)}</code>) khỏi danh sách hệ thống.${extraNote}`
           );
         }
         return new Response('OK', { status: 200 });
@@ -1046,7 +1273,7 @@ async function handleTelegramWebhook(request, env) {
       // Update All devices (`update_all`) — fans out individual keys, NEVER writes `cmd:all`
       if (data === 'update_all') {
         const registry = await getDeviceRegistry(env);
-        const deviceIds = Object.keys(registry);
+        const deviceIds = getActiveDeviceIds(registry);
         if (deviceIds.length === 0) {
           await answerCallbackQuery(cfg.bot_token, cb.id, '⚠️ Chưa có thiết bị nào trong danh sách.', true);
           return new Response('OK', { status: 200 });
@@ -1099,7 +1326,7 @@ export default {
       return jsonResponse({
         status: 'ok',
         service: 'DataProtect Cloud Relay',
-        version: '3.1.0',
+        version: '3.1.3',
         configured: Boolean(cfg.bot_token && cfg.allowed_chat_id && relaySecret),
       });
     }

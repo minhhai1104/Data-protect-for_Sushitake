@@ -1,17 +1,17 @@
 ﻿[Setup]
 AppId=DataProtect
 AppName=DATA PROTECT
-AppVersion=3.1.2
-AppVerName=DATA PROTECT v3.1.2
+AppVersion=3.1.3
+AppVerName=DATA PROTECT v3.1.3
 AppPublisher=DATA PROTECT Security
-VersionInfoVersion=3.1.2.0
-VersionInfoProductVersion=3.1.2.0
+VersionInfoVersion=3.1.3.0
+VersionInfoProductVersion=3.1.3.0
 DefaultDirName=C:\DataProtect
 DefaultGroupName=DATA PROTECT
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 CreateUninstallRegKey=not IsPortableTest
-OutputBaseFilename=DataProtect_Setup_v3.1.2
+OutputBaseFilename=DataProtect_Setup_v3.1.3
 OutputDir=..\dist
 SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\DataProtect.exe

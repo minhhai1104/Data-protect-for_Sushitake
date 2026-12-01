@@ -425,5 +425,57 @@ def test_e2e_connections_view_progressive_disclosure_pairing_and_cloud_sync(
         )
         assert "v2.8.3" in cv.relay_badge.cget("text")
         assert "v2.8.3" in cv.right_status_lbl.cget("text")
+
+        # 7. Sprint v3.1.3: Left Column paste_pair_btn invokes 1-Touch Quick Pair modal,
+        #    fleet row height is 56px (no descender clipping), and self-removal disconnects
+        #    locally even when Worker returns HTTP 500 (KV daily quota exhausted)
+        cv.paste_pair_btn.invoke()
+        qp_dlg = cv._active_quick_pair_dialog
+        assert qp_dlg is not None and qp_dlg.winfo_exists()
+        qp_dlg.destroy()
+
+        cv.update_fleet_devices(list(fleet_renamed))
+        fleet_rows = [
+            w for w in cv.fleet_scroll.winfo_children() if int(w.cget("height")) == 56
+        ]
+        assert len(fleet_rows) == 2
+
+        from src.adapters.system.cloud_relay_listener import FleetRemoveResult
+        from src.ui.theme.tokens import COLOR_WARNING
+
+        with patch(
+            "src.ui.views.main_window._relay_mod.remove_fleet_device_detailed",
+            return_value=FleetRemoveResult(
+                ok=False,
+                status_code=500,
+                kv_quota_exceeded=True,
+                message="Cloudflare Worker đang chạm giới hạn 1.000 lượt ghi KV/ngày (HTTP 500).",
+            ),
+        ):
+            app._handle_remove_fleet_device(
+                "https://dataprotect.example.workers.dev",
+                "super_relay_sec_2026",
+                stable_dev_id,
+            )
+            deadline_rem = time.monotonic() + 8.0
+            while time.monotonic() < deadline_rem:
+                app.update()
+                if len(cv._fleet_devices) == 1:
+                    break
+                time.sleep(0.02)
+
+        assert catalog.get_setting("telegram_remote_enabled") == "0"
+        assert cv.tele_enabled_var.get() is False
+        assert all(d.device_id != stable_dev_id for d in cv._fleet_devices)
+        assert app.status_dot.cget("fg_color") == COLOR_WARNING
+
+        # When tele_enabled_var is False, clicking Refresh only fetches read-only (never probes/re-registers)
+        with (
+            patch.object(cv, "on_probe_relay") as mock_probe_refresh,
+            patch.object(cv, "on_fetch_fleet") as mock_fetch_refresh,
+        ):
+            cv._handle_refresh_fleet()
+            mock_probe_refresh.assert_not_called()
+            mock_fetch_refresh.assert_called_once()
     finally:
         _teardown_main_window(app)

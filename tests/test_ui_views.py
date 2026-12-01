@@ -256,7 +256,7 @@ def test_main_window_v3_four_workspaces_and_no_legacy_shutdown_dialog(
 
         import src
 
-        assert src.__version__ == "3.1.2"
+        assert src.__version__ == "3.1.3"
         assert app.title() == f"DATA PROTECT v{src.__version__}"
         assert app.sidebar_version_lbl.cget("text") == f"v{src.__version__} Security"
         assert "3.0" not in app.sidebar_version_lbl.cget("text")
@@ -264,7 +264,7 @@ def test_main_window_v3_four_workspaces_and_no_legacy_shutdown_dialog(
         # 6. Direct verification of _prepare_and_launch_upgrade (0 AttributeError on system_tray)
         fake_guard = MagicMock()
         app.single_instance_guard = fake_guard
-        fake_installer = tmp_path / "DataProtect_Setup_v3.1.2.exe"
+        fake_installer = tmp_path / "DataProtect_Setup_v3.1.3.exe"
 
         with (
             patch.object(app.system_tray, "stop") as mock_tray_stop,

@@ -25,6 +25,7 @@ from typing import Any
 
 import customtkinter as ctk
 
+import src.adapters.system.cloud_relay_listener as _relay_mod
 from src import __version__
 from src.adapters.persistence.catalog_repo import SqliteCatalogRepository
 from src.adapters.persistence.sqlite_db import SqliteDatabase
@@ -73,6 +74,7 @@ from src.ui.theme.tokens import (
     COLOR_DANGER,
     COLOR_INFO,
     COLOR_SUCCESS,
+    COLOR_WARNING,
     FONT_BODY_BOLD,
     FONT_BODY_SM,
     FONT_CAPTION,
@@ -990,18 +992,22 @@ class MainWindow(ctk.CTk):
 
     def _handle_async_task_result(self, res: AsyncTaskResult) -> None:
         if res.task_name == "vacuum_db":
+            self.status_dot.configure(fg_color=COLOR_SUCCESS if res.ok else COLOR_DANGER)
             self.settings_view.show_vacuum_result(res.ok, res.message)
             self.append_log(f"[Cơ Sở Dữ Liệu] {res.message}")
         elif res.task_name == "test_telegram":
+            self.status_dot.configure(fg_color=COLOR_SUCCESS if res.ok else COLOR_DANGER)
             self.connections_view.show_test_result(res.ok, res.message)
             self.append_log(f"[Telegram] {res.message}")
         elif res.task_name == "sync_relay_config":
+            self.status_dot.configure(fg_color=COLOR_SUCCESS if res.ok else COLOR_DANGER)
             if isinstance(res.payload, RelayConfigSyncResult):
                 self.connections_view.show_sync_result(res.payload)
                 self.append_log(f"[Cloud Relay] {res.payload.message}")
             else:
                 self.append_log(f"[Cloud Relay] {res.message}")
         elif res.task_name == "probe_relay":
+            self.status_dot.configure(fg_color=COLOR_SUCCESS if res.ok else COLOR_DANGER)
             if isinstance(res.payload, RelayHealthResult):
                 self.connections_view.show_probe_result(res.payload)
                 self.append_log(f"[Cloud Relay] {res.payload.message}")
@@ -1010,15 +1016,68 @@ class MainWindow(ctk.CTk):
             else:
                 self.append_log(f"[Cloud Relay] {res.message}")
         elif res.task_name == "fetch_fleet":
+            self.status_dot.configure(fg_color=COLOR_SUCCESS if res.ok else COLOR_DANGER)
             devices = res.payload if isinstance(res.payload, list) else []
             self.connections_view.update_fleet_devices(
                 devices,
                 error_msg="" if res.ok else res.message,
             )
         elif res.task_name == "remove_fleet":
-            self.append_log(f"[Cloud Relay] {res.message}")
-            if res.ok and isinstance(res.payload, tuple) and len(res.payload) == 2:
-                self._handle_fetch_fleet(res.payload[0], res.payload[1])
+            relay_url = ""
+            relay_secret = ""
+            device_id = ""
+            is_self = False
+            if isinstance(res.payload, tuple):
+                if len(res.payload) >= 2:
+                    relay_url = str(res.payload[0])
+                    relay_secret = str(res.payload[1])
+                if len(res.payload) >= 3:
+                    device_id = str(res.payload[2])
+                if len(res.payload) >= 4:
+                    is_self = bool(res.payload[3])
+
+            if is_self:
+                if res.ok:
+                    disconnect_msg = (
+                        f"✓ Đã gỡ '{device_id}' (Máy này) và ngắt kết nối Cloud Relay."
+                    )
+                    self.connections_view.mark_local_device_disconnected(
+                        device_id,
+                        disconnect_msg,
+                        is_warning=False,
+                    )
+                    self.status_dot.configure(fg_color=COLOR_SUCCESS)
+                    self.append_log(f"[Cloud Relay] {disconnect_msg}")
+                    if relay_url and relay_secret:
+                        self._handle_fetch_fleet(relay_url, relay_secret)
+                else:
+                    disconnect_msg = (
+                        f"⚠️ Đã ngắt kết nối máy này khỏi App. ({res.message})"
+                    )
+                    self.connections_view.mark_local_device_disconnected(
+                        device_id,
+                        disconnect_msg,
+                        is_warning=True,
+                    )
+                    self.status_dot.configure(fg_color=COLOR_WARNING)
+                    self.append_log(f"[Cloud Relay] {disconnect_msg}")
+            else:
+                if res.ok:
+                    self.status_dot.configure(fg_color=COLOR_SUCCESS)
+                    self.connections_view.left_status_lbl.configure(
+                        text=f"✓ {res.message}",
+                        text_color=COLOR_SUCCESS,
+                    )
+                    self.append_log(f"[Cloud Relay] {res.message}")
+                    if relay_url and relay_secret:
+                        self._handle_fetch_fleet(relay_url, relay_secret)
+                else:
+                    self.status_dot.configure(fg_color=COLOR_DANGER)
+                    self.connections_view.left_status_lbl.configure(
+                        text=f"✕ {res.message}",
+                        text_color=COLOR_DANGER,
+                    )
+                    self.append_log(f"[Cloud Relay] {res.message}")
         elif res.task_name == "toggle_zalo_offline_block" and res.message:
             self.append_log(f"[Cài Đặt] {res.message}")
 
@@ -1612,6 +1671,7 @@ class MainWindow(ctk.CTk):
                 device_name=resolved_name,
                 relay_url=relay_url,
                 relay_secret=relay_secret,
+                rejoin_on_start=True,
             )
             mode_str = f"Cloud Relay ({relay_url})" if relay_url else "1 Máy tính (Trực tiếp)"
             self.append_log(
@@ -1632,7 +1692,7 @@ class MainWindow(ctk.CTk):
 
                     self._run_async_task("sync_relay_config", _sync_worker)
 
-                self._handle_probe_relay(relay_url, relay_secret, resolved_name)
+                self._handle_probe_relay(relay_url, relay_secret, resolved_name, rejoin=True)
         else:
             self._stop_telegram_listener()
             self.append_log("[Telegram] Đã tắt điều khiển từ xa qua Telegram.")
@@ -1642,6 +1702,7 @@ class MainWindow(ctk.CTk):
         relay_url: str,
         relay_secret: str,
         device_name: str = "",
+        rejoin: bool = False,
     ) -> None:
         resolved_name = (device_name or "").strip() or (
             self.catalog_repo.get_setting("telegram_device_name", "") or get_default_device_name()
@@ -1650,13 +1711,20 @@ class MainWindow(ctk.CTk):
         cleanup_ids = self._get_legacy_cleanup_ids()
 
         def _do() -> tuple[bool, RelayHealthResult, str]:
-            res = probe_relay_health(
-                relay_url=relay_url,
-                relay_secret=relay_secret,
-                register_device_id=dev_id,
-                register_device_name=resolved_name,
-                cleanup_device_ids=cleanup_ids,
-            )
+            import inspect
+
+            probe_fn: Any = probe_relay_health
+            sig = inspect.signature(probe_fn)
+            probe_kwargs: dict[str, Any] = {
+                "relay_url": relay_url,
+                "relay_secret": relay_secret,
+                "register_device_id": dev_id,
+                "register_device_name": resolved_name,
+                "cleanup_device_ids": cleanup_ids,
+            }
+            if "rejoin" in sig.parameters:
+                probe_kwargs["rejoin"] = rejoin
+            res: RelayHealthResult = probe_fn(**probe_kwargs)
             return res.ok, res, res.message
 
         self._run_async_task("probe_relay", _do)
@@ -1669,18 +1737,58 @@ class MainWindow(ctk.CTk):
         self._run_async_task("fetch_fleet", _do)
 
     def _handle_remove_fleet_device(self, relay_url: str, relay_secret: str, device_id: str) -> None:
-        def _do() -> tuple[bool, tuple[str, str], str]:
-            ok = remove_fleet_device(
-                relay_url=relay_url, relay_secret=relay_secret, device_id=device_id
-            )
-            msg = (
-                f"Đã xóa thiết bị '{device_id}' khỏi Cloud Relay."
-                if ok
-                else f"Không thể xóa thiết bị '{device_id}'."
-            )
-            return ok, (relay_url, relay_secret), msg
+        is_self = device_id == self._get_or_init_stable_device_id()
+        if is_self:
+            self._stop_telegram_listener()
+            self.catalog_repo.set_setting("telegram_remote_enabled", "0")
+
+        def _do() -> tuple[bool, tuple[str, str, str, bool], str]:
+            detailed_fn = getattr(_relay_mod, "remove_fleet_device_detailed", None)
+            if callable(detailed_fn):
+                res = detailed_fn(
+                    relay_url=relay_url,
+                    relay_secret=relay_secret,
+                    device_id=device_id,
+                )
+                ok = bool(getattr(res, "ok", False))
+                msg = str(
+                    getattr(res, "message", "")
+                    or (
+                        f"Đã xóa thiết bị '{device_id}' khỏi Cloud Relay."
+                        if ok
+                        else f"Không thể xóa thiết bị '{device_id}'."
+                    )
+                )
+            else:
+                ok = remove_fleet_device(
+                    relay_url=relay_url, relay_secret=relay_secret, device_id=device_id
+                )
+                msg = (
+                    f"Đã xóa thiết bị '{device_id}' khỏi Cloud Relay."
+                    if ok
+                    else f"Không thể xóa thiết bị '{device_id}'."
+                )
+            return ok, (relay_url, relay_secret, device_id, is_self), msg
 
         self._run_async_task("remove_fleet", _do)
+
+    def _handle_remote_device_revoked(self) -> None:
+        """Handle remote device revocation signal from Cloud Relay (/may removal)."""
+        if self._is_closing:
+            return
+        dev_id = self._get_or_init_stable_device_id()
+        self._stop_telegram_listener()
+        self.catalog_repo.set_setting("telegram_remote_enabled", "0")
+        msg = "⚠️ Thiết bị đã được gỡ từ xa qua Telegram; đã tự động ngắt kết nối Cloud Relay."
+        self.connections_view.mark_local_device_disconnected(
+            dev_id,
+            msg,
+            is_warning=True,
+        )
+        self.status_dot.configure(fg_color=COLOR_WARNING)
+        self.append_log(
+            "[Cloud Relay] Thiết bị đã được gỡ từ xa qua Telegram; đã ngắt kết nối tự động."
+        )
 
     def _start_telegram_listener(
         self,
@@ -1689,6 +1797,7 @@ class MainWindow(ctk.CTk):
         device_name: str = "",
         relay_url: str = "",
         relay_secret: str = "",
+        rejoin_on_start: bool = False,
     ) -> None:
         self._stop_telegram_listener()
         if os.environ.get("PYTEST_CURRENT_TEST"):
@@ -1704,24 +1813,36 @@ class MainWindow(ctk.CTk):
         def on_remote_ota_update() -> None:
             self._handle_remote_ota_update()
 
+        def on_remote_revoked() -> None:
+            self.after(0, self._handle_remote_device_revoked)
+
         resolved_name = (device_name or "").strip() or get_default_device_name()
         dev_id = self._get_or_init_stable_device_id()
 
         if relay_url:
-            self.telegram_listener = CloudRelayListener(
-                relay_url=relay_url,
-                device_id=dev_id,
-                device_name=resolved_name,
-                relay_secret=relay_secret,
-                bot_token=token,
-                allowed_chat_id=chat_id,
-                on_panic_lock=on_remote_panic,
-                on_ota_update=on_remote_ota_update,
-                notifier=SystemNotifier(credential_store=self.credential_store),
-                silent_remote_notify=(
+            import inspect
+
+            cls_fn: Any = CloudRelayListener
+            sig = inspect.signature(cls_fn)
+            listener_kwargs: dict[str, Any] = {
+                "relay_url": relay_url,
+                "device_id": dev_id,
+                "device_name": resolved_name,
+                "relay_secret": relay_secret,
+                "bot_token": token,
+                "allowed_chat_id": chat_id,
+                "on_panic_lock": on_remote_panic,
+                "on_ota_update": on_remote_ota_update,
+                "notifier": SystemNotifier(credential_store=self.credential_store),
+                "silent_remote_notify": (
                     self.auth_guard.current_mode != AppAuthMode.AUTHENTICATED_REAL
                 ),
-            )
+            }
+            if "on_device_revoked" in sig.parameters:
+                listener_kwargs["on_device_revoked"] = on_remote_revoked
+            if "rejoin_on_start" in sig.parameters:
+                listener_kwargs["rejoin_on_start"] = rejoin_on_start
+            self.telegram_listener = cls_fn(**listener_kwargs)
         else:
             self.telegram_listener = TelegramBotListener(
                 bot_token=token,
