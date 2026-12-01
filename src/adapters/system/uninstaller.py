@@ -91,6 +91,23 @@ class DataProtectUninstaller:
     # ------------------------------------------------------------------
     def terminate_other_dataprotect_processes(self) -> int:
         """Kill other running DataProtect.exe processes except the current PID."""
+        # Disarm and terminate any active ZaloSyncGuard daemon / proxy before uninstalling
+        with contextlib.suppress(Exception):
+            from src.adapters.system.zalo_sync_guard import (
+                disarm_zalo_sync_guard,
+                terminate_all_zalo_sync_guards,
+            )
+
+            disarm_zalo_sync_guard()
+            terminate_all_zalo_sync_guards()
+
+        with contextlib.suppress(Exception):
+            from src.adapters.system.app_logging import get_default_app_data_dir
+
+            guard_state = get_default_app_data_dir() / "zalo_sync_guard.json"
+            if guard_state.is_file():
+                guard_state.unlink()
+
         if sys.platform != "win32":
             return 0
         current_pid = os.getpid()

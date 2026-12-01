@@ -369,9 +369,9 @@ def test_download_and_verify_update_cancelled(tmp_path: Path) -> None:
 
 def test_launch_silent_upgrade_direct_exe_invocation_and_flags(tmp_path: Path) -> None:
     """Verify launch_silent_upgrade invokes installer .exe directly without intermediate .bat."""
-    assert src.__version__ == "3.1.3"
+    assert src.__version__ == "3.2.0"
 
-    installer_file = tmp_path / "DataProtect_Setup_v3.1.3.exe"
+    installer_file = tmp_path / "DataProtect_Setup_v3.2.0.exe"
     installer_file.write_bytes(b"MZ_DUMMY_EXE")
     target_dir = tmp_path / "custom_install_dir"
 
@@ -432,5 +432,5 @@ def test_launch_silent_upgrade_direct_exe_invocation_and_flags(tmp_path: Path) -
     mock_resp = io.BytesIO(json.dumps(fake_payload).encode("utf-8"))
     with patch("urllib.request.urlopen", return_value=mock_resp):
         res_default = check_for_updates()
-        assert res_default.current_version == "3.1.3"
+        assert res_default.current_version == "3.2.0"
         assert res_default.update_available is False

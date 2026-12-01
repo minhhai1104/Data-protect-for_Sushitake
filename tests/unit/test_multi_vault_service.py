@@ -258,8 +258,8 @@ def test_unlock_job_closes_zalo_before_unpacking(mock_launch, mock_terminate, tm
     # Verify orphan WAL and SHM were wiped to prevent SQLite malformed disk image
     assert not (zalo_dir / "app.db-wal").exists()
     assert not (zalo_dir / "app.db-shm").exists()
-    # Verify new non-colliding photo is safely preserved
-    assert (zalo_dir / "new_photo.jpg").exists()
+    # v3.2.0: Temporary decoy Zalo session files are isolated & wiped to prevent LevelDB/account mixing
+    assert not (zalo_dir / "new_photo.jpg").exists()
     assert (zalo_dir / "app.db").read_text(encoding="utf-8") == "Database content"
     mock_launch.assert_called_once()
 

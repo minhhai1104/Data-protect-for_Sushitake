@@ -1,4 +1,4 @@
-"""Automated packaging and deployment script for DATA PROTECT v3.1.3.
+"""Automated packaging and deployment script for DATA PROTECT v3.2.0.
 
 Builds the PyInstaller onedir package in local `%TEMP%` to avoid Google Drive
 virtual filesystem locks and sync latency, mirrors output cleanly to
@@ -20,7 +20,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-APP_VERSION = "3.1.3"
+APP_VERSION = "3.2.0"
 DEFAULT_DEPLOY_DIR = Path(r"C:\DataProtect")
 
 

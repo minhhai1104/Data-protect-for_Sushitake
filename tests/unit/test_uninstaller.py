@@ -182,11 +182,11 @@ def test_run_all_flow_aborts_on_step0_failure(uninstaller: DataProtectUninstalle
         mock_step5.assert_not_called()
 
 
-def test_codebase_version_synced_3_1_3() -> None:
-    """Verify src.__version__ is 3.1.3 conforming to Sprint v3.1.3."""
+def test_codebase_version_synced_3_2_0() -> None:
+    """Verify src.__version__ is 3.2.0 conforming to Sprint v3.2.0."""
     import src
 
-    assert src.__version__ == "3.1.3"
+    assert src.__version__ == "3.2.0"
 
 
 def test_settings_view_uninstall_two_stage_confirmation_flow() -> None:

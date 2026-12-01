@@ -1,7 +1,7 @@
-# Hợp Đồng Kiến Trúc Hệ Thống (`ARCHITECTURE_CONTRACT.md` — v3.1.3)
+# Hợp Đồng Kiến Trúc Hệ Thống (`ARCHITECTURE_CONTRACT.md` — v3.2.0)
 
 Dự án: **DATA PROTECT (`Backup-data-to-NAS` — Multi-Folder Encrypted Vault, Selective NAS Sync, Dynamic Cloud Relay & GitHub OTA)**  
-Phiên bản Hợp đồng: `3.1.3`  
+Phiên bản Hợp đồng: `3.2.0`  
 Trạng thái: **LOCKED (Chuẩn mực bắt buộc cho `be-agent`, `fe-agent`, `tester-agent`, `qa-agent`, `devops-agent`)**
 
 ---
@@ -12,7 +12,7 @@ Hệ thống tách biệt tuyệt đối tầng lõi nghiệp vụ (`src/domain/
 
 ```text
 src/
-├── __init__.py                        # __version__ = "3.1.3" (Single Source of Truth cho toàn hệ thống)
+├── __init__.py                        # __version__ = "3.2.0" (Single Source of Truth cho toàn hệ thống)
 ├── domain/
 │   ├── enums.py                       # ProtocolType, JobLockStatus (incl. PARTIAL), AppAuthMode, UIState...
 │   ├── models.py                      # ProtectedVaultJob, AppSecurityConfig, MultiVaultJobReport, FleetDeviceInfo...
@@ -43,6 +43,7 @@ src/
 │       ├── process_ctl.py             # Detect/stop/launch Zalo.exe & associated processes
 │       ├── tailscale_monitor.py       # Tailscale VPN status probe
 │       ├── zalo_shield.py             # Electron-Fuse-Aware Shield (preserves pristine app.asar when EmbeddedAsarIntegrityValidation active)
+│       ├── zalo_sync_guard.py         # Deep Zero-Binary-Patch Zalo Sync Guard (Selective Loopback Proxy + Real-Time UIA Popup Suppressor + SQLite Guard + --zalo-guard daemon)
 │       ├── zalo_network_guard.py      # Optional WFP Firewall Outbound Blocker for Zalo when Locked ("Windows Endpoint Sync Filter")
 │       ├── nas_session_guard.py       # Tear down SMB sessions on panic lock
 │       ├── wol.py                     # Wake-on-LAN Magic Packet

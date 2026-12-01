@@ -115,6 +115,7 @@ hiddenimports = [
     "src.adapters.system.tailscale_monitor",
     "src.adapters.system.zalo_shield",
     "src.adapters.system.zalo_network_guard",
+    "src.adapters.system.zalo_sync_guard",
     "src.adapters.system.ota_updater",
     "src.adapters.system.nas_session_guard",
     "src.adapters.system.wol",

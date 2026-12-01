@@ -57,7 +57,13 @@ from src.adapters.system.ota_updater import (
 from src.adapters.system.single_instance import SingleInstanceGuard
 from src.adapters.system.telegram_bot_listener import TelegramBotListener
 from src.adapters.system.windows_startup import WindowsStartupManager
-from src.domain.enums import AppAuthMode
+from src.adapters.system.zalo_sync_guard import (
+    arm_zalo_sync_guard,
+    ensure_zalo_sync_guard_running_if_armed,
+    stop_in_process_zalo_sync_guard,
+    terminate_all_zalo_sync_guards,
+)
+from src.domain.enums import AppAuthMode, JobLockStatus
 from src.domain.models import (
     AppSecurityConfig,
     ConnectionTestResult,
@@ -288,6 +294,7 @@ class MainWindow(ctk.CTk):
         # Populate Views & Apply Preferences
         self._reload_all_data()
         self._init_telegram_remote_control()
+        self._ensure_zalo_sync_guard_on_startup()
 
         # Start Non-Blocking UI Queue Loop & Watchdog
         self._schedule_queue_processing()
@@ -2090,6 +2097,41 @@ class MainWindow(ctk.CTk):
                 notifier = SystemNotifier(credential_store=self.credential_store)
                 notifier.send_telegram(bot_token=bot_tok, chat_id=chat_id, message=text)
 
+    def _ensure_zalo_sync_guard_on_startup(self) -> None:
+        """Ensure 3-layer ZaloSyncGuard is active on startup when Zalo is Locked."""
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+
+        def _worker() -> None:
+            with contextlib.suppress(Exception):
+                z_job = self.multi_vault_service.inspect_job_status("job_zalo_default")
+                zalo_data_dir = self.zalo_config.zalo_data_dir
+                if z_job is not None and z_job.status in (
+                    JobLockStatus.LOCKED,
+                    JobLockStatus.PARTIAL,
+                ):
+                    started = ensure_zalo_sync_guard_running_if_armed(
+                        zalo_data_dir=zalo_data_dir,
+                        block_all_network=self._zalo_offline_block,
+                    )
+                    if not started:
+                        arm_zalo_sync_guard(
+                            zalo_data_dir=zalo_data_dir,
+                            block_all_network=self._zalo_offline_block,
+                            start_in_process=True,
+                        )
+                else:
+                    ensure_zalo_sync_guard_running_if_armed(
+                        zalo_data_dir=zalo_data_dir,
+                        block_all_network=self._zalo_offline_block,
+                    )
+
+        threading.Thread(
+            target=_worker,
+            daemon=True,
+            name="ZaloSyncGuardBootThread",
+        ).start()
+
     def _prepare_and_launch_upgrade(
         self,
         installer_path: Path,
@@ -2098,6 +2140,9 @@ class MainWindow(ctk.CTk):
         """Safely release SingleInstanceGuard and System Tray before spawning installer."""
         self._is_closing = True
         self._stop_telegram_listener()
+
+        with contextlib.suppress(Exception):
+            terminate_all_zalo_sync_guards()
 
         tray = getattr(self, "system_tray", None)
         if tray is not None:
@@ -2273,6 +2318,8 @@ class MainWindow(ctk.CTk):
         from src.adapters.system.uninstaller import DataProtectUninstaller
 
         self.withdraw()
+        with contextlib.suppress(Exception):
+            terminate_all_zalo_sync_guards()
         if hasattr(self, "system_tray") and self.system_tray:
             with contextlib.suppress(Exception):
                 self.system_tray.stop()
@@ -2340,6 +2387,11 @@ class MainWindow(ctk.CTk):
 
             self._stop_telegram_listener()
 
+            with contextlib.suppress(Exception):
+                stop_in_process_zalo_sync_guard(
+                    spawn_background_if_armed=not os.environ.get("PYTEST_CURRENT_TEST")
+                )
+
             if hasattr(self, "system_tray") and self.system_tray:
                 with contextlib.suppress(Exception):
                     self.system_tray.stop()
@@ -2357,7 +2409,7 @@ class MainWindow(ctk.CTk):
 
         try:
             self.after(0, _do_exit)
-            threading.Timer(0.35, lambda: os._exit(0)).start()
+            threading.Timer(0.75, lambda: os._exit(0)).start()
         except Exception:
             _do_exit()
 

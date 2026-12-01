@@ -459,7 +459,10 @@ class ZaloVaultView(ctk.CTkFrame):
             )
             size_txt = format_bytes(self._current_vault_size or job.total_bytes)
             self.hero_sub_lbl.configure(
-                text=f"Màn hình QR sạch · Két {size_txt} · {truncate_path(vault_path, 42)}"
+                text=(
+                    f"Lá chắn chống đồng bộ & ZCloud đang bật · Két {size_txt} · "
+                    f"{truncate_path(vault_path, 30)}"
+                )
             )
             self.hero_action_btn.configure(
                 text="Khôi Phục & Mở Zalo",
@@ -496,10 +499,17 @@ class ZaloVaultView(ctk.CTkFrame):
                 self.proc_val_lbl.configure(text="Đã đóng an toàn", text_color=COLOR_SUCCESS)
                 self.proc_sub_lbl.configure(text="Không có tiến trình Zalo chạy")
 
-            # Metric 2: Anti-Sync Shield
-            if st.shield_status == AntiSyncShieldStatus.ENABLED:
+            # Metric 2: Anti-Sync Shield (3-layer ZaloSyncGuard active while Locked/Partial)
+            is_guard_active = (
+                st.shield_status == AntiSyncShieldStatus.ENABLED
+                or (
+                    job is not None
+                    and job.status in (JobLockStatus.LOCKED, JobLockStatus.PARTIAL)
+                )
+            )
+            if is_guard_active:
                 self.shield_val_lbl.configure(text="Đang bật", text_color=COLOR_SUCCESS)
-                self.shield_sub_lbl.configure(text="Đã chặn đồng bộ tin nhắn QR")
+                self.shield_sub_lbl.configure(text="Chặn thông báo đồng bộ & ZCloud")
             elif st.shield_status == AntiSyncShieldStatus.DISABLED:
                 self.shield_val_lbl.configure(text="Đang tắt", text_color=THEME_INK_MUTED)
                 self.shield_sub_lbl.configure(text="Cho phép đồng bộ Zalo gốc")

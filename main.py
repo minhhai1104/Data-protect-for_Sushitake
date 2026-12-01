@@ -19,6 +19,13 @@ def main() -> None:
 
         sys.exit(run_uninstaller_cli(auto_confirm=auto_confirm))
 
+    # Standalone Background Guard Mode: keeps 3-layer Zalo Sync Guard alive after GUI exit
+    if "--zalo-guard" in sys.argv:
+        setup_app_logging()
+        from src.adapters.system.zalo_sync_guard import run_standalone_zalo_guard_daemon
+
+        sys.exit(run_standalone_zalo_guard_daemon())
+
     setup_app_logging()
     migrate_legacy_appdata_once()
     _run_main_window()

@@ -4,6 +4,26 @@ Toàn bộ các thay đổi quan trọng của dự án **`Backup-data-to-NAS`**
 
 ---
 
+## [3.2.0] - 2026-12-01
+
+### 🛡️ Lá Chắn Sâu Zalo 3 Lớp (`ZaloSyncGuard` Zero-Binary-Patch) — Chặn Hoàn Toàn Thông Báo Đồng Bộ Tin Nhắn & ZCloud Khi Đang Protect
+
+#### Added & Changed
+- **Lá Chắn Sâu 3 Lớp `ZaloSyncGuard` (`src/adapters/system/zalo_sync_guard.py`) — 0 Chạm `app.asar` / `Zalo.exe`, 0 Cảnh Báo AV**:
+  - **Lớp 1 — Zero-UAC Selective Loopback HTTP/CONNECT Proxy (`127.0.0.1:49876..49885`)**: Khai báo cấu hình proxy vào `%APPDATA%\ZaloData\config.json` (gắn dấu `"_dp_sync_guard": true` để `inspect_job_status` vẫn giữ chuẩn `JobLockStatus.LOCKED`). Cho phép `CONNECT` TCP tunnel qua thẳng 100% các domain đăng nhập QR & chat thông thường, nhưng trả ngay `HTTP 403 Forbidden` cho `zcld.chat.zalo.me` và `zfml.chat.zalo.me` để chặn sạch `My Documents` / ZCloud mà Chromium không fallback sang `,direct://`. Hỗ trợ chuyển tức thì sang chế độ chặn toàn bộ mạng khi bật tùy chọn `"Chặn mạng Zalo khi đang Khóa"`.
+  - **Lớp 2 — Windows UI Automation (UIA) Real-Time Popup Suppressor**: Tự động phát hiện và đóng ngầm tức thì hộp thoại hỏi đồng bộ tin nhắn (`TransferWhenLogin` / `"Đồng bộ tin nhắn"`) ngay khi có tài khoản Zalo mới quét QR đăng nhập trong lúc đang Protect.
+  - **Lớp 3 — SQLite `SecureLocalstorage.db` Auto-Suppressor**: Tự động xóa khóa `z_needSyncMsg` trong bảng `"async-store"` và đặt `dontSuggest: true` cho `sync_cross_settings` để các lần mở Zalo sau trên phiên tạm không bao giờ bật lại thông báo đồng bộ.
+  - **Bàn Giao Bảo Vệ Ngầm Không Gián Đoạn (`--zalo-guard` trong `main.py` & `main_window.py`)**: Tự động khởi chạy tiến trình ẩn `DataProtect.exe --zalo-guard` khi ứng dụng chính thoát (kể cả sau `PANIC_LOCK` khẩn cấp) để duy trì 3 lớp bảo vệ liên tục trên đúng cổng proxy; tự động dừng sạch trước khi nâng cấp OTA hoặc gỡ cài đặt.
+- **Cách Ly Phiên Zalo Tạm An Toàn Tuyệt Đối Khi Mở Khóa (`src/services/multi_vault_service.py`)**:
+  - Trước khi giải mã két gốc Zalo (`unlock_job`), tự động gỡ lá chắn (`disarm_zalo_sync_guard`), di dời dữ liệu phiên tài khoản tạm phát sinh trong lúc khóa sang thư mục dự phòng tạm (`._dp_decoy_bak_<pid>`), chỉ xóa sạch sau khi `decrypt_and_unpack` thành công 100% (chống trộn lẫn LevelDB & đảm bảo Zero Data Loss).
+- **Cập Nhật Giao Diện & Trình Gỡ Cài Đặt (`src/ui/views/zalo_vault_view.py`, `src/adapters/system/uninstaller.py`)**:
+  - Hiển thị trạng thái lá chắn chống thông báo đồng bộ tin nhắn & ZCloud trên thẻ trạng thái Zalo khi đang `LOCKED` (giữ chuẩn Zero-Scroll `1040x680`).
+  - Trong `uninstaller.py` (Bước 1): tự động gọi `disarm_zalo_sync_guard()`, `terminate_all_zalo_sync_guards()` và dọn sạch tệp `zalo_sync_guard.json`.
+- **Đồng Bộ Phiên Bản & Đóng Gói `v3.2.0` (`src/__init__.py`, `pyproject.toml`, `build_package.py`, `DataProtect.spec`, `DataProtect_onefile.spec`, `installer/DataProtect_Setup.iss`, `CaiDat.bat`, `HuongDan-SuDung.txt`)**:
+  - Nâng đồng bộ phiên bản `3.2.0` và bổ sung `src.adapters.system.zalo_sync_guard` vào `hiddenimports` của PyInstaller.
+
+---
+
 ## [3.1.3] - 2026-11-30
 
 ### 🛡️ Triệt Tiêu Bão Ghi Cloudflare KV (KV-Frugal Presence), Chống Hồi Sinh Zombie (`_revoked`) & Sửa Triệt Để Xóa Thiết Bị / Giao Diện Kết Nối

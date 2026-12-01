@@ -41,6 +41,11 @@ from src.adapters.system.process_ctl import launch_zalo_app, terminate_zalo_proc
 from src.adapters.system.wol import send_wake_on_lan
 from src.adapters.system.zalo_network_guard import block_zalo_network, unblock_zalo_network
 from src.adapters.system.zalo_shield import disable_anti_sync_shield, enable_anti_sync_shield
+from src.adapters.system.zalo_sync_guard import (
+    arm_zalo_sync_guard,
+    disarm_zalo_sync_guard,
+    is_guard_proxy_config_file,
+)
 from src.domain.enums import JobLockStatus
 from src.domain.models import (
     MultiVaultJobReport,
@@ -200,13 +205,28 @@ class MultiVaultService:
                 zalo_job = self.inspect_job_status("job_zalo_default")
                 is_locked = zalo_job.status == JobLockStatus.LOCKED
             except Exception:
-                existing = self.get_job("job_zalo_default")
-                is_locked = existing is not None and existing.status == JobLockStatus.LOCKED
+                zalo_job = self.get_job("job_zalo_default")  # type: ignore[assignment]
+                is_locked = zalo_job is not None and zalo_job.status == JobLockStatus.LOCKED
 
             if is_locked:
+                if zalo_job is not None:
+                    with contextlib.suppress(Exception):
+                        arm_zalo_sync_guard(
+                            zalo_data_dir=self._extract_zalo_data_dir(zalo_job),
+                            block_all_network=True,
+                            start_in_process=not bool(os.environ.get("PYTEST_CURRENT_TEST")),
+                        )
                 return block_zalo_network(elevate_if_needed=elevate_if_needed)
             return True, "Đã bật tùy chọn chặn mạng Zalo (sẽ tự động kích hoạt khi Khóa Zalo)."
 
+        zalo_existing = self.get_job("job_zalo_default")
+        if zalo_existing is not None and zalo_existing.status == JobLockStatus.LOCKED:
+            with contextlib.suppress(Exception):
+                arm_zalo_sync_guard(
+                    zalo_data_dir=self._extract_zalo_data_dir(zalo_existing),
+                    block_all_network=False,
+                    start_in_process=not bool(os.environ.get("PYTEST_CURRENT_TEST")),
+                )
         return unblock_zalo_network(elevate_if_needed=elevate_if_needed)
 
     def _resolve_storage_adapter(self) -> StorageAdapter | None:
@@ -556,13 +576,16 @@ class MultiVaultService:
                             ]
                         for f in files:
                             full_norm = normalize_windows_path(os.path.join(root, f))
-                            if is_ignorable_noise_file(full_norm, exclude_patterns):
+                            if is_ignorable_noise_file(full_norm, exclude_patterns) or (
+                                self._is_zalo_job(job) and is_guard_proxy_config_file(full_norm)
+                            ):
                                 continue
                             with contextlib.suppress(OSError):
                                 total_bytes += os.path.getsize(full_norm)
                                 total_files += 1
-                elif os.path.isfile(norm_src) and not is_ignorable_noise_file(
-                    norm_src, exclude_patterns
+                elif os.path.isfile(norm_src) and not (
+                    is_ignorable_noise_file(norm_src, exclude_patterns)
+                    or (self._is_zalo_job(job) and is_guard_proxy_config_file(norm_src))
                 ):
                     with contextlib.suppress(OSError):
                         total_bytes += os.path.getsize(norm_src)
@@ -612,6 +635,79 @@ class MultiVaultService:
     @staticmethod
     def _is_zalo_job(job: ProtectedVaultJob) -> bool:
         return job.job_id == "job_zalo_default" or job.icon_type == "zalo"
+
+    @staticmethod
+    def _extract_zalo_data_dir(job: ProtectedVaultJob) -> Path | None:
+        """Identify the ZaloData directory from a Zalo job's source_paths."""
+        for p in job.source_paths:
+            if Path(p).name.lower() == "zalodata":
+                return Path(p)
+        if job.source_paths:
+            return Path(job.source_paths[0])
+        return None
+
+    def _arm_zalo_protection_guards(
+        self,
+        job: ProtectedVaultJob,
+        allow_elevation: bool = True,
+    ) -> None:
+        """Apply post-lock Zalo shields (restore pristine app.asar, arm 3-layer ZaloSyncGuard, optional Firewall)."""
+        disable_anti_sync_shield()
+        with contextlib.suppress(Exception):
+            arm_zalo_sync_guard(
+                zalo_data_dir=self._extract_zalo_data_dir(job),
+                block_all_network=self._zalo_offline_block_when_locked,
+                start_in_process=not bool(os.environ.get("PYTEST_CURRENT_TEST")),
+            )
+        if self._zalo_offline_block_when_locked:
+            with contextlib.suppress(Exception):
+                block_zalo_network(elevate_if_needed=allow_elevation)
+
+    @staticmethod
+    def _stage_decoy_session_backup(source_paths: tuple[str, ...]) -> list[tuple[Path, Path]]:
+        """Safely rename any temporary Zalo session directories aside before decrypting the real vault.
+
+        Prevents LevelDB `.ldb` mixing while preserving Zero Data Loss rollback if decryption fails.
+        """
+        staged: list[tuple[Path, Path]] = []
+        pid = os.getpid()
+        for raw_src in source_paths:
+            src_path = Path(raw_src)
+            if not src_path.is_dir():
+                continue
+            try:
+                has_any_child = any(src_path.iterdir())
+            except OSError:
+                has_any_child = False
+            if not has_any_child:
+                continue
+
+            bak_path = src_path.with_name(f"{src_path.name}._dp_decoy_bak_{pid}")
+            if bak_path.exists():
+                with contextlib.suppress(OSError):
+                    shutil.rmtree(bak_path, ignore_errors=True)
+            try:
+                os.rename(src_path, bak_path)
+                src_path.mkdir(parents=True, exist_ok=True)
+                staged.append((src_path, bak_path))
+            except OSError as err:
+                logger.warning("Could not stage decoy backup for '%s': %s", src_path, err)
+        return staged
+
+    @staticmethod
+    def _cleanup_decoy_session_backup(staged: list[tuple[Path, Path]], restore: bool) -> None:
+        """Delete staged decoy backups on success, or restore them on decrypt failure."""
+        for src_path, bak_path in staged:
+            if not bak_path.exists():
+                continue
+            if restore:
+                with contextlib.suppress(OSError):
+                    if src_path.exists():
+                        shutil.rmtree(src_path, ignore_errors=True)
+                    os.rename(bak_path, src_path)
+            else:
+                with contextlib.suppress(OSError):
+                    shutil.rmtree(bak_path, ignore_errors=True)
 
     def _get_exclude_config(self, job: ProtectedVaultJob) -> tuple[tuple[str, ...], bool]:
         if self._is_zalo_job(job) and self._zalo_skip_browser_cache:
@@ -820,10 +916,7 @@ class MultiVaultService:
                     exclude_patterns=exclude_patterns,
                 )
                 if self._is_zalo_job(job):
-                    disable_anti_sync_shield()
-                    if self._zalo_offline_block_when_locked:
-                        with contextlib.suppress(Exception):
-                            block_zalo_network(elevate_if_needed=allow_elevation)
+                    self._arm_zalo_protection_guards(job, allow_elevation=allow_elevation)
                 elif job.enable_anti_sync_shield:
                     enable_anti_sync_shield()
 
@@ -893,10 +986,7 @@ class MultiVaultService:
                     return False, d_msg
 
                 if self._is_zalo_job(job):
-                    disable_anti_sync_shield()
-                    if self._zalo_offline_block_when_locked:
-                        with contextlib.suppress(Exception):
-                            block_zalo_network(elevate_if_needed=allow_elevation)
+                    self._arm_zalo_protection_guards(job, allow_elevation=allow_elevation)
                 elif job.enable_anti_sync_shield:
                     enable_anti_sync_shield()
 
@@ -958,10 +1048,7 @@ class MultiVaultService:
                     exclude_patterns=exclude_patterns,
                 )
             if self._is_zalo_job(job):
-                disable_anti_sync_shield()
-                if self._zalo_offline_block_when_locked:
-                    with contextlib.suppress(Exception):
-                        block_zalo_network(elevate_if_needed=allow_elevation)
+                self._arm_zalo_protection_guards(job, allow_elevation=allow_elevation)
             elif job.enable_anti_sync_shield:
                 enable_anti_sync_shield()
 
@@ -1004,10 +1091,7 @@ class MultiVaultService:
             return False, msg
 
         if self._is_zalo_job(job):
-            disable_anti_sync_shield()
-            if self._zalo_offline_block_when_locked:
-                with contextlib.suppress(Exception):
-                    block_zalo_network(elevate_if_needed=allow_elevation)
+            self._arm_zalo_protection_guards(job, allow_elevation=allow_elevation)
         elif job.enable_anti_sync_shield:
             enable_anti_sync_shield()
 
@@ -1082,6 +1166,8 @@ class MultiVaultService:
                 disable_anti_sync_shield()
             if self._is_zalo_job(job):
                 with contextlib.suppress(Exception):
+                    disarm_zalo_sync_guard(zalo_data_dir=self._extract_zalo_data_dir(job))
+                with contextlib.suppress(Exception):
                     unblock_zalo_network(elevate_if_needed=True)
             if relaunch_app and self._is_zalo_job(job) and job.associated_processes:
                 for proc in job.associated_processes:
@@ -1097,6 +1183,13 @@ class MultiVaultService:
                 progress_cb("CLOSING_APPS", 15, 100, f"Đang đóng ứng dụng đang mở cho '{job.name}'...")
             self._terminate_associated_processes(job)
             time.sleep(0.5)
+
+        staged_decoy_backups: list[tuple[Path, Path]] = []
+        if self._is_zalo_job(job):
+            with contextlib.suppress(Exception):
+                disarm_zalo_sync_guard(zalo_data_dir=self._extract_zalo_data_dir(job))
+            if vault_exists:
+                staged_decoy_backups = self._stage_decoy_session_backup(job.source_paths)
 
         if progress_cb:
             progress_cb("DECRYPTING", 30, 100, f"Đang giải mã và phục hồi '{job.name}'...")
@@ -1116,6 +1209,7 @@ class MultiVaultService:
                 cancel_event=cancel_event,
             )
             if not ok:
+                self._cleanup_decoy_session_backup(staged_decoy_backups, restore=True)
                 return False, msg
             restored_count += main_restored
 
@@ -1127,11 +1221,15 @@ class MultiVaultService:
                 cancel_event=cancel_event,
             )
             if not d_ok:
+                self._cleanup_decoy_session_backup(staged_decoy_backups, restore=True)
                 return False, f"Lỗi khôi phục két phụ '{delta_v.name}': {d_msg}"
             restored_count += d_restored
 
         if not vault_exists and restored_count == 0:
+            self._cleanup_decoy_session_backup(staged_decoy_backups, restore=True)
             return False, f"Không tìm thấy tệp két '{vault_path.name}' để khôi phục."
+
+        self._cleanup_decoy_session_backup(staged_decoy_backups, restore=False)
 
         if job.enable_anti_sync_shield or self._is_zalo_job(job):
             disable_anti_sync_shield()
@@ -1337,9 +1435,8 @@ class MultiVaultService:
                         only_files=(),
                         exclude_patterns=excl_pats,
                     )
-                if self._is_zalo_job(job) and self._zalo_offline_block_when_locked:
-                    with contextlib.suppress(Exception):
-                        block_zalo_network(elevate_if_needed=allow_elevation)
+                if self._is_zalo_job(job):
+                    self._arm_zalo_protection_guards(job, allow_elevation=allow_elevation)
                 results[job.job_id] = True
                 continue
 
